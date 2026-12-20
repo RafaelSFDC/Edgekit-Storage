@@ -4,6 +4,7 @@ import { apiKeyAuth } from '../middleware/auth';
 import { apiError, apiSuccess } from '../utils/response';
 import { resolveMimeType } from '../utils/mime';
 import { isPrivateStorageKey } from '../utils/keys';
+import { getStorage } from '../storage';
 import {
   recordSyncedObjects,
   pruneUnseenObjects,
@@ -41,18 +42,20 @@ metadataRouter.post('/sync', apiKeyAuth(), async (c) => {
   let truncated = false;
 
   try {
+    const storage = getStorage(c.env);
+
     while (pages < maxPages) {
-      const listed = await c.env.BUCKET.list({
+      const listed = await storage.list({
         limit: 1000,
         cursor,
-        include: ['httpMetadata', 'customMetadata'],
+        includeMetadata: true,
       });
 
       const pageMetadata: StoredObjectMetadata[] = listed.objects.map((obj) => ({
         key: obj.key,
         size: obj.size,
-        mimeType: resolveMimeType(obj.key, obj.httpMetadata?.contentType),
-        etag: obj.httpEtag,
+        mimeType: resolveMimeType(obj.key, obj.contentType),
+        etag: obj.etag,
         isPrivate: isPrivateStorageKey(obj.key),
         originalName: obj.customMetadata?.originalName ?? null,
         variantOf: obj.customMetadata?.variantOf ?? null,

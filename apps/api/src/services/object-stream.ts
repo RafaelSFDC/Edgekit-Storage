@@ -5,6 +5,7 @@ import { resolveMimeType } from '../utils/mime';
 import { resolveFileUrl } from '../utils/keys';
 import { buildContentDisposition } from '../utils/http';
 import { dispatchWebhookEvent } from './webhook-dispatcher';
+import { getStorage, type StoredObjectMeta } from '../storage';
 
 /**
  * MIME types safe to render inline. Everything else is served as an attachment
@@ -76,10 +77,11 @@ export async function streamStoredObject(
 ): Promise<Response> {
   const { key, isPrivate, cacheControl } = options;
   const notFoundMessage = isPrivate ? 'Private file not found' : 'File not found';
+  const storage = getStorage(c.env);
 
-  let head: R2Object | null;
+  let head: StoredObjectMeta | null;
   try {
-    head = await c.env.BUCKET.head(key);
+    head = await storage.head(key);
   } catch {
     head = null;
   }
@@ -87,7 +89,7 @@ export async function streamStoredObject(
     return apiError(c, notFoundMessage, 404);
   }
 
-  const etag = head.httpEtag;
+  const etag = head.etag;
   const ifNoneMatch = c.req.header('if-none-match');
   if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, etag)) {
     return new Response(null, {
@@ -96,7 +98,7 @@ export async function streamStoredObject(
     });
   }
 
-  const resolvedMime = resolveMimeType(key, head.httpMetadata?.contentType);
+  const resolvedMime = resolveMimeType(key, head.contentType);
   const baseMime = resolvedMime.split(';')[0].trim().toLowerCase();
   const rangeHeader = c.req.header('range');
   const range = parseByteRange(rangeHeader, head.size);
@@ -114,10 +116,10 @@ export async function streamStoredObject(
   const isHeadRequest = c.req.method === 'HEAD';
 
   // HEAD is metadata-only: never pull the object body from R2 for it.
-  let object: R2ObjectBody | null = null;
+  let object: Awaited<ReturnType<typeof storage.get>> = null;
   if (!isHeadRequest) {
     try {
-      object = await c.env.BUCKET.get(
+      object = await storage.get(
         key,
         range ? { range: { offset: range.offset, length: range.length } } : undefined
       );
@@ -129,10 +131,10 @@ export async function streamStoredObject(
     }
   }
 
-  const metadata: R2Object = object ?? head;
+  const metadata: StoredObjectMeta = object ?? head;
   const headers = new Headers();
   metadata.writeHttpMetadata(headers);
-  headers.set('etag', metadata.httpEtag);
+  headers.set('etag', metadata.etag);
   headers.set('cache-control', cacheControl);
   headers.set('x-content-type-options', 'nosniff');
   headers.set('accept-ranges', 'bytes');

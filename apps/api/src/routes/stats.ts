@@ -4,6 +4,7 @@ import { apiKeyAuth } from '../middleware/auth';
 import { apiSuccess, apiError } from '../utils/response';
 import { getObjectStats, getLastCompleteMetadataSync } from '../db/objects';
 import { isPrivateStorageKey } from '../utils/keys';
+import { getStorage } from '../storage';
 
 export const statsRouter = new Hono<AppContext>();
 
@@ -33,7 +34,7 @@ statsRouter.get('/', apiKeyAuth(), async (c) => {
 
       // Never report zero (or partial numbers) when R2 actually has objects.
       // POST /api/metadata/sync backfills the mirror.
-      const probe = await c.env.BUCKET.list({ limit: 1 });
+      const probe = await getStorage(c.env).list({ limit: 1 });
       if (probe.objects.length === 0) {
         return apiSuccess(c, await getObjectStats(c.env.DB));
       }
@@ -51,7 +52,7 @@ statsRouter.get('/', apiKeyAuth(), async (c) => {
     let pages = 0;
 
     while (truncated && pages < MAX_FALLBACK_PAGES) {
-      const listed = await c.env.BUCKET.list({
+      const listed = await getStorage(c.env).list({
         limit: 1000,
         cursor,
       });

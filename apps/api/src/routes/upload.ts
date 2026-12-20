@@ -14,6 +14,15 @@ import {
 } from '../utils/keys';
 import { dispatchWebhookEvent } from '../services/webhook-dispatcher';
 import { recordObject, type StoredObjectMetadata } from '../db/objects';
+import {
+  createUploadIntent,
+  getUploadIntent,
+  markUploadIntentCompleted,
+  markUploadIntentConfirmed,
+  validateUploadIntent,
+} from '../db/upload-intents';
+import { randomHex } from '../utils/crypto';
+import { getStorage } from '../storage';
 
 export const uploadRouter = new Hono<AppContext>();
 
@@ -55,6 +64,7 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
   // Calculate size limits (invalid env values fall back to the default)
   const maxBytes = getMaxFileSizeBytes(c.env);
   const maxMb = maxBytes / (1024 * 1024);
+  const storage = getStorage(c.env);
   if (file.size > maxBytes) {
     return apiError(
       c,
@@ -132,11 +142,9 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
 
   try {
     // Save original to Cloudflare R2 (custom keys must not overwrite silently)
-    const putResult = await c.env.BUCKET.put(key, file.stream(), {
-      onlyIf: customName ? { etagDoesNotMatch: '*' } : undefined,
-      httpMetadata: {
-        contentType: mimeType,
-      },
+    const putResult = await storage.put(key, file.stream(), {
+      onlyIfAbsent: Boolean(customName),
+      contentType: mimeType,
       customMetadata: {
         originalName: file.name,
         uploadedAt,
@@ -151,7 +159,7 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
       key,
       size: file.size,
       mimeType,
-      etag: putResult.httpEtag,
+      etag: putResult.etag,
       isPrivate: effectiveIsPrivate,
       originalName: file.name,
       uploadedAt,
@@ -174,11 +182,9 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
         (lastDot !== -1 ? key.slice(lastDot + 1) : '');
       const variantKey = `${baseKey}_${variant.name}${variantExt ? `.${variantExt}` : ''}`;
 
-      const variantResult = await c.env.BUCKET.put(variantKey, variant.file.stream(), {
-        onlyIf: { etagDoesNotMatch: '*' },
-        httpMetadata: {
-          contentType: variantMime,
-        },
+      const variantResult = await storage.put(variantKey, variant.file.stream(), {
+        onlyIfAbsent: true,
+        contentType: variantMime,
         customMetadata: {
           originalName: variant.file.name,
           variantOf: key,
@@ -196,7 +202,7 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
         key: variantKey,
         size: variant.file.size,
         mimeType: variantMime,
-        etag: variantResult.httpEtag,
+        etag: variantResult.etag,
         isPrivate: effectiveIsPrivate,
         variantOf: key,
         variantName: variant.name,
@@ -248,7 +254,7 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
   } catch (err) {
     // Roll back every object written by this request so no orphans remain.
     for (const writtenKey of writtenKeys) {
-      await c.env.BUCKET.delete(writtenKey).catch(() => {});
+      await storage.delete(writtenKey).catch(() => {});
     }
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[Upload Error] Failed storing key ${key}:`, err);
@@ -326,26 +332,15 @@ uploadRouter.post('/presigned', apiKeyAuth(), async (c) => {
     isPrivate: Boolean(isPrivate),
   });
 
-  const { uploadUrl, expiresAt } = await buildPresignedUploadUrl({
-    key,
-    secret: c.env.API_KEY,
-    requestUrl: c.req.url,
-    expiresInSeconds: duration,
-  });
-
   const effectiveIsPrivate = isPrivateStorageKey(key);
   const publicOrPrivateUrl = resolveFileUrl(key, c.req.url, c.env.PUBLIC_URL, effectiveIsPrivate);
 
-  // Generate presigned upload URLs for requested variants if provided
+  // Resolve requested variants first so the upload intent can track them.
   const lastDot = key.lastIndexOf('.');
   const baseKey = lastDot !== -1 ? key.slice(0, lastDot) : key;
   const originalExt = lastDot !== -1 ? key.slice(lastDot + 1) : '';
 
-  const variantsPresigned: Record<
-    string,
-    { uploadUrl: string; method: string; key: string; url: string; mimeType: string }
-  > = {};
-
+  const variantTargets: { name: string; key: string; mimeType: string }[] = [];
   if (Array.isArray(rawVariants) && rawVariants.length > 0) {
     for (const item of rawVariants) {
       const rawName =
@@ -370,22 +365,62 @@ uploadRouter.post('/presigned', apiKeyAuth(), async (c) => {
         continue;
       }
 
-      const presignedV = await buildPresignedUploadUrl({
-        key: vKey,
-        secret: c.env.API_KEY,
-        requestUrl: c.req.url,
-        expiresInSeconds: duration,
-      });
-
-      variantsPresigned[vName] = {
-        uploadUrl: presignedV.uploadUrl,
-        method: 'PUT',
-        key: vKey,
-        url: resolveFileUrl(vKey, c.req.url, c.env.PUBLIC_URL, effectiveIsPrivate),
-        mimeType: vMime,
-      };
+      variantTargets.push({ name: vName, key: vKey, mimeType: vMime });
     }
   }
+
+  // A pending intent makes the presigned URL single-use and lets the client
+  // confirm the upload (records metadata and closes the URL for good).
+  const intentId = c.env.DB ? `intent_${randomHex(16)}` : undefined;
+
+  const { uploadUrl, expiresAt, token } = await buildPresignedUploadUrl({
+    key,
+    secret: c.env.API_KEY,
+    requestUrl: c.req.url,
+    expiresInSeconds: duration,
+    intentId,
+  });
+
+  if (intentId && c.env.DB) {
+    await createUploadIntent(c.env.DB, {
+      id: intentId,
+      key,
+      token,
+      maxSize: maxBytes,
+      mimeType,
+      variants: variantTargets.map((v) => ({ name: v.name, key: v.key })),
+      expiresAt,
+    });
+  }
+
+  const variantsPresigned: Record<
+    string,
+    { uploadUrl: string; method: string; key: string; url: string; mimeType: string }
+  > = {};
+
+  for (const variant of variantTargets) {
+    const presignedV = await buildPresignedUploadUrl({
+      key: variant.key,
+      secret: c.env.API_KEY,
+      requestUrl: c.req.url,
+      expiresInSeconds: duration,
+    });
+
+    variantsPresigned[variant.name] = {
+      uploadUrl: presignedV.uploadUrl,
+      method: 'PUT',
+      key: variant.key,
+      url: resolveFileUrl(variant.key, c.req.url, c.env.PUBLIC_URL, effectiveIsPrivate),
+      mimeType: variant.mimeType,
+    };
+  }
+
+  const workerBase = new URL(c.req.url);
+  const confirmUrl = intentId
+    ? `${workerBase.protocol}//${workerBase.host}/api/upload/presigned/confirm?intent=${encodeURIComponent(
+        intentId
+      )}&token=${token}&expires=${expiresAt}`
+    : undefined;
 
   return apiSuccess(
     c,
@@ -399,10 +434,123 @@ uploadRouter.post('/presigned', apiKeyAuth(), async (c) => {
       mimeType,
       maxSizeBytes: maxBytes,
       isPrivate: effectiveIsPrivate,
+      ...(intentId ? { intentId, confirmUrl } : {}),
       ...(Object.keys(variantsPresigned).length > 0 ? { variants: variantsPresigned } : {}),
     },
     201
   );
+});
+
+/**
+ * 2.1 CONFIRM PRESIGNED UPLOAD: POST /presigned/confirm?intent=&token=&expires=
+ * Records metadata (including variants) and closes the upload intent.
+ * Registered before the wildcard PUT route on purpose.
+ */
+uploadRouter.post('/presigned/confirm', async (c) => {
+  const intentId = c.req.query('intent');
+  const token = c.req.query('token');
+  const expires = c.req.query('expires');
+
+  if (!intentId || !token || !expires) {
+    return apiError(c, 'Missing intent, token or expires in query parameters', 400);
+  }
+  if (!c.env.DB) {
+    return apiError(c, 'Upload intents require Cloudflare D1', 503);
+  }
+
+  const expiresNum = Number(expires);
+  if (isNaN(expiresNum)) {
+    return apiError(c, 'Invalid expiration parameter', 400);
+  }
+
+  const intent = await getUploadIntent(c.env.DB, intentId);
+  if (!intent) {
+    return apiError(c, 'Upload intent not found', 403);
+  }
+
+  const validation = await validateUploadIntent(c.env.DB, {
+    intentId,
+    key: intent.key,
+    token,
+    expiresAt: expiresNum,
+    stage: 'confirm',
+  });
+  if ('error' in validation) {
+    return apiError(c, validation.error, validation.status);
+  }
+  if (!intent.completed_at) {
+    return apiError(c, 'Upload has not been completed yet', 409);
+  }
+
+  const storage = getStorage(c.env);
+  const head = await storage.head(intent.key);
+  if (!head) {
+    return apiError(c, 'Uploaded object not found', 404);
+  }
+  if (head.size > intent.max_size) {
+    await storage.delete(intent.key);
+    return apiError(c, 'Uploaded file exceeds the maximum allowed size', 413);
+  }
+
+  const uploadedAt = new Date().toISOString();
+  await recordObject(c.env.DB, {
+    key: intent.key,
+    size: head.size,
+    mimeType: resolveMimeType(intent.key, head.contentType),
+    etag: head.etag,
+    isPrivate: isPrivateStorageKey(intent.key),
+    originalName: head.customMetadata?.originalName ?? null,
+    uploadedAt,
+  });
+
+  // Variants have their own presigned URLs; record the ones that arrived.
+  // Entries are stored as { name, key } so names containing "_" or "." survive.
+  let variantEntries: { name: string; key: string }[] = [];
+  try {
+    const parsed = intent.variants ? JSON.parse(intent.variants) : [];
+    if (Array.isArray(parsed)) {
+      variantEntries = parsed
+        .map((item) =>
+          typeof item === 'string'
+            ? { name: item.split('/').pop() ?? item, key: item }
+            : { name: String(item?.name ?? ''), key: String(item?.key ?? '') }
+        )
+        .filter((v) => v.key);
+    }
+  } catch {
+    variantEntries = [];
+  }
+
+  let variantsRecorded = 0;
+  for (const variant of variantEntries) {
+    const variantHead = await storage.head(variant.key);
+    if (!variantHead) continue;
+    await recordObject(c.env.DB, {
+      key: variant.key,
+      size: variantHead.size,
+      mimeType: resolveMimeType(variant.key, variantHead.contentType),
+      etag: variantHead.etag,
+      isPrivate: isPrivateStorageKey(variant.key),
+      variantOf: intent.key,
+      variantName: variant.name || null,
+      originalName: variantHead.customMetadata?.originalName ?? null,
+      uploadedAt,
+    });
+    variantsRecorded++;
+  }
+
+  await markUploadIntentConfirmed(c.env.DB, intentId);
+
+  const isPrivate = isPrivateStorageKey(intent.key);
+  return apiSuccess(c, {
+    key: intent.key,
+    url: resolveFileUrl(intent.key, c.req.url, c.env.PUBLIC_URL, isPrivate),
+    size: head.size,
+    mimeType: resolveMimeType(intent.key, head.contentType),
+    isPrivate,
+    confirmed: true,
+    variantsRecorded,
+  });
 });
 
 /**
@@ -427,15 +575,42 @@ uploadRouter.put('/presigned/:key{.*}', async (c) => {
     return apiError(c, 'Invalid expiration parameter', 400);
   }
 
-  const isValid = await verifySignedUploadToken(key, c.env.API_KEY, token, expiresNum);
+  // The intent id is part of the signed message when present, so it cannot be dropped.
+  const intentId = c.req.query('intent');
+  const isValid = await verifySignedUploadToken(
+    key,
+    c.env.API_KEY,
+    token,
+    expiresNum,
+    intentId ?? undefined
+  );
   if (!isValid) {
     return apiError(c, 'Forbidden: Presigned upload token is invalid or expired', 403);
   }
 
+  let intentMaxSize: number | undefined;
+  if (intentId) {
+    if (!c.env.DB) {
+      return apiError(c, 'Upload intents require Cloudflare D1', 503);
+    }
+    const validation = await validateUploadIntent(c.env.DB, {
+      intentId,
+      key,
+      token,
+      expiresAt: expiresNum,
+      stage: 'put',
+    });
+    if ('error' in validation) {
+      return apiError(c, validation.error, validation.status);
+    }
+    intentMaxSize = validation.intent.max_size;
+  }
+
   // Check payload size if Content-Length is provided
   const contentLengthHeader = c.req.header('content-length');
-  const maxBytes = getMaxFileSizeBytes(c.env);
+  const maxBytes = intentMaxSize ?? getMaxFileSizeBytes(c.env);
   const maxMb = maxBytes / (1024 * 1024);
+  const storage = getStorage(c.env);
 
   if (contentLengthHeader) {
     const parsedLength = Number(contentLengthHeader);
@@ -487,12 +662,10 @@ uploadRouter.put('/presigned/:key{.*}', async (c) => {
   let wroteObject = false;
 
   try {
-    const putResult = await c.env.BUCKET.put(key, uploadStream, {
+    const putResult = await storage.put(key, uploadStream, {
       // A presigned URL is reusable until it expires; never let it overwrite.
-      onlyIf: { etagDoesNotMatch: '*' },
-      httpMetadata: {
-        contentType: resolvedMime,
-      },
+      onlyIfAbsent: true,
+      contentType: resolvedMime,
       customMetadata: {
         originalName: key.split('/').pop() || key,
         uploadedAt: new Date().toISOString(),
@@ -506,8 +679,12 @@ uploadRouter.put('/presigned/:key{.*}', async (c) => {
     wroteObject = true;
 
     if (totalBytes === 0) {
-      await c.env.BUCKET.delete(key);
+      await storage.delete(key);
       return apiError(c, 'Request body is empty (0 bytes received)', 400);
+    }
+
+    if (intentId && c.env.DB) {
+      await markUploadIntentCompleted(c.env.DB, intentId);
     }
 
     const isPrivate = isPrivateStorageKey(key);
@@ -518,7 +695,7 @@ uploadRouter.put('/presigned/:key{.*}', async (c) => {
       key,
       size,
       mimeType: resolvedMime,
-      etag: putResult.httpEtag,
+      etag: putResult.etag,
       isPrivate,
       originalName: key.split('/').pop() || key,
       uploadedAt: new Date().toISOString(),
@@ -553,7 +730,7 @@ uploadRouter.put('/presigned/:key{.*}', async (c) => {
       // R2 puts are atomic: a stream that errors leaves no object behind.
       // Only clean up if the put actually completed.
       if (wroteObject) {
-        await c.env.BUCKET.delete(key).catch(() => {});
+        await storage.delete(key).catch(() => {});
       }
       return apiError(
         c,

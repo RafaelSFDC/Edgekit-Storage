@@ -8,9 +8,11 @@ import { filesRouter } from './routes/files';
 import { webhooksRouter } from './routes/webhooks';
 import { statsRouter } from './routes/stats';
 import { metadataRouter } from './routes/metadata';
+import { multipartRouter } from './routes/multipart';
 import { apiError } from './utils/response';
 import { pruneOldWebhookDeliveries } from './services/webhook-dispatcher';
 import { pruneExpiredAuthData } from './services/sessions';
+import { pruneUploadIntents } from './db/upload-intents';
 import { processWebhookQueue } from './services/webhook-queue';
 
 const app = new Hono<AppContext>();
@@ -65,8 +67,10 @@ app.route('/api/auth', authRouter);
 app.route('/api/webhooks', webhooksRouter);
 app.route('/api/stats', statsRouter);
 app.route('/api/metadata', metadataRouter);
+app.route('/api/upload/multipart', multipartRouter);
 app.route('/api/upload', uploadRouter);
 // Documented legacy paths (/upload, /upload/presigned) kept as aliases.
+app.route('/upload/multipart', multipartRouter);
 app.route('/upload', uploadRouter);
 app.route('/', healthRouter);
 app.route('/', filesRouter);
@@ -130,6 +134,7 @@ const scheduledHandler = async (event: any, env: any) => {
     try {
       await pruneOldWebhookDeliveries(env.DB, 30);
       await pruneExpiredAuthData(env.DB);
+      await pruneUploadIntents(env.DB);
     } catch (err) {
       console.error('[Cron Error] Failed to prune old data:', err);
     }

@@ -157,6 +157,9 @@ export interface PresignedUploadResponse {
   expiresAt: number;
   url: string;
   isPrivate: boolean;
+  intentId?: string;
+  confirmUrl?: string;
+  variants?: Record<string, { uploadUrl: string; method: string; key: string; url: string; mimeType: string }>;
 }
 
 export async function createPresignedUpload(params: {
@@ -229,6 +232,13 @@ export async function uploadFilePresigned(options: {
   });
 
   const putJson = await parseResponse<UploadResponse>(putRes, 'Erro ao enviar dados do arquivo.');
+
+  // 3. Confirm the upload intent: records metadata and closes the URL for good.
+  if (handshake.confirmUrl) {
+    const confirmRes = await apiFetch(handshake.confirmUrl, { method: 'POST', signal });
+    await parseResponse(confirmRes, 'Falha ao confirmar o upload.');
+  }
+
   return putJson.data;
 }
 

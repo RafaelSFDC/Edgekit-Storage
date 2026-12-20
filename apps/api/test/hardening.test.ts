@@ -386,6 +386,87 @@ describe('Backend hardening (Phase 0)', () => {
     });
   });
 
+  describe('presigned upload intents', () => {
+    async function handshake(env: ReturnType<typeof createMockEnv>, variants?: string[]) {
+      const res = await app.fetch(
+        new Request('http://localhost/api/upload/presigned', {
+          method: 'POST',
+          headers: apiHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ filename: 'photo.png', mimeType: 'image/png', variants }),
+        }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(res.status).toBe(201);
+      return (await res.json() as any).data;
+    }
+
+    function put(
+      env: ReturnType<typeof createMockEnv>,
+      url: string,
+      body: Uint8Array = new Uint8Array([1, 2, 3])
+    ) {
+      const parsed = new URL(url);
+      return app.fetch(
+        new Request(`http://localhost${parsed.pathname}${parsed.search}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'image/png' },
+          body,
+        }),
+        env,
+        createMockExecutionContext()
+      );
+    }
+
+    it('accepts one PUT, then requires confirmation and closes the URL', async () => {
+      const env = createMockEnv();
+      const data = await handshake(env, ['thumb_2x']);
+
+      expect(data.confirmUrl).toBeTruthy();
+
+      const first = await put(env, data.uploadUrl);
+      expect(first.status).toBe(201);
+
+      const second = await put(env, data.uploadUrl);
+      expect(second.status).toBe(409);
+
+      const variantPut = await put(env, data.variants.thumb_2x.uploadUrl, new Uint8Array([9]));
+      expect(variantPut.status).toBe(201);
+
+      const confirm = await app.fetch(
+        new Request(data.confirmUrl, { method: 'POST' }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(confirm.status).toBe(200);
+      expect((await confirm.json() as any).data.confirmed).toBe(true);
+
+      const variantRecord = (env.DB as any)._objects.get(data.variants.thumb_2x.key);
+      expect(variantRecord.variant_of).toBe(data.key);
+      // Names containing "_" must survive confirmation intact.
+      expect(variantRecord.variant_name).toBe('thumb_2x');
+
+      const confirmAgain = await app.fetch(
+        new Request(data.confirmUrl, { method: 'POST' }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(confirmAgain.status).toBe(409);
+    });
+
+    it('refuses confirmation before the upload completes', async () => {
+      const env = createMockEnv();
+      const data = await handshake(env);
+
+      const confirm = await app.fetch(
+        new Request(data.confirmUrl, { method: 'POST' }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(confirm.status).toBe(409);
+    });
+  });
+
   describe('write preconditions', () => {
     it('rejects a second presigned upload to the same key without overwriting', async () => {
       const env = createMockEnv();

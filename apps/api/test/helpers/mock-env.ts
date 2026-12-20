@@ -11,9 +11,38 @@ export interface MockR2StoredObject {
 
 export function createMockR2Bucket() {
   const store = new Map<string, MockR2StoredObject>();
+  const multipartUploads = new Map<string, { key: string; parts: Map<number, Uint8Array>; options?: any }>();
 
-  return {
+  async function readValue(value: any): Promise<Uint8Array> {
+    if (value instanceof Uint8Array) return value;
+    if (typeof value === 'string') return new TextEncoder().encode(value);
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (value && typeof value.getReader === 'function') {
+      const reader = value.getReader();
+      const chunks: Uint8Array[] = [];
+      while (true) {
+        const { done, value: chunk } = await reader.read();
+        if (done) break;
+        chunks.push(chunk);
+      }
+      const total = chunks.reduce((acc, c) => acc + c.length, 0);
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.length;
+      }
+      return merged;
+    }
+    if (value instanceof Blob || value instanceof File) {
+      return new Uint8Array(await value.arrayBuffer());
+    }
+    return new Uint8Array();
+  }
+
+  const bucket: any = {
     _store: store,
+    _multipartUploads: multipartUploads,
     async put(
       key: string,
       value: any,
@@ -32,32 +61,7 @@ export function createMockR2Bucket() {
         }
       }
 
-      let bytes: Uint8Array;
-      if (value instanceof Uint8Array) {
-        bytes = value;
-      } else if (typeof value === 'string') {
-        bytes = new TextEncoder().encode(value);
-      } else if (value && typeof value.getReader === 'function') {
-        // ReadableStream
-        const reader = value.getReader();
-        const chunks: Uint8Array[] = [];
-        while (true) {
-          const { done, value: chunk } = await reader.read();
-          if (done) break;
-          chunks.push(chunk);
-        }
-        const total = chunks.reduce((acc, c) => acc + c.length, 0);
-        bytes = new Uint8Array(total);
-        let offset = 0;
-        for (const c of chunks) {
-          bytes.set(c, offset);
-          offset += c.length;
-        }
-      } else if (value instanceof Blob || value instanceof File) {
-        bytes = new Uint8Array(await value.arrayBuffer());
-      } else {
-        bytes = new Uint8Array();
-      }
+      const bytes = await readValue(value);
 
       const stored: MockR2StoredObject = {
         key,
@@ -210,7 +214,54 @@ export function createMockR2Bucket() {
         delimitedPrefixes: [] as string[],
       };
     },
+
+    async createMultipartUpload(key: string, options?: any) {
+      const uploadId = `mock-upload-${Math.random().toString(36).slice(2)}`;
+      multipartUploads.set(uploadId, { key, parts: new Map(), options });
+      return bucket.resumeMultipartUpload(key, uploadId);
+    },
+
+    resumeMultipartUpload(key: string, uploadId: string) {
+      const upload = multipartUploads.get(uploadId);
+      if (!upload || upload.key !== key) {
+        throw new Error(`Multipart upload not found: ${uploadId}`);
+      }
+      return {
+        key,
+        uploadId,
+        async uploadPart(partNumber: number, value: any) {
+          const bytes = await readValue(value);
+          upload.parts.set(partNumber, bytes);
+          return { partNumber, etag: `mock-part-${partNumber}` };
+        },
+        async complete(parts: { partNumber: number; etag: string }[]) {
+          const ordered = [...parts].sort((a, b) => a.partNumber - b.partNumber);
+          const buffers = ordered.map((part) => {
+            const data = upload.parts.get(part.partNumber);
+            if (!data) throw new Error(`Missing part ${part.partNumber}`);
+            return data;
+          });
+          const total = buffers.reduce((acc, b) => acc + b.length, 0);
+          const merged = new Uint8Array(total);
+          let offset = 0;
+          for (const b of buffers) {
+            merged.set(b, offset);
+            offset += b.length;
+          }
+          multipartUploads.delete(uploadId);
+          return bucket.put(key, merged, {
+            httpMetadata: upload.options?.httpMetadata,
+            customMetadata: upload.options?.customMetadata,
+          });
+        },
+        async abort() {
+          multipartUploads.delete(uploadId);
+        },
+      };
+    },
   };
+
+  return bucket;
 }
 
 export function createMockD1Database() {
@@ -221,6 +272,7 @@ export function createMockD1Database() {
   const sessions = new Map<string, any>();
   const apiKeys = new Map<string, any>();
   const attempts = new Map<string, any>();
+  const uploadIntents = new Map<string, any>();
 
   function createStatement(sql: string, boundParams: any[] = []) {
     return {
@@ -313,6 +365,9 @@ export function createMockD1Database() {
         }
         if (s.includes('FROM AUTH_ATTEMPTS WHERE ID = ?')) {
           return (attempts.get(boundParams[0]) ?? null) as T;
+        }
+        if (s.includes('FROM UPLOAD_INTENTS WHERE ID = ?')) {
+          return (uploadIntents.get(boundParams[0]) ?? null) as T;
         }
         if (s.includes('FROM OBJECTS') && s.includes('COUNT(*)')) {
           const values = Array.from(objects.values());
@@ -442,6 +497,46 @@ export function createMockD1Database() {
           }
           return { success: true };
         }
+        if (s.startsWith('INSERT INTO UPLOAD_INTENTS')) {
+          const [id, key, token_hash, max_size, mime_type, variants, created_at, expires_at] =
+            boundParams;
+          uploadIntents.set(id, {
+            id,
+            key,
+            token_hash,
+            max_size,
+            mime_type,
+            variants,
+            created_at,
+            expires_at,
+            completed_at: null,
+            confirmed_at: null,
+          });
+          return { success: true };
+        }
+        if (s.startsWith('UPDATE UPLOAD_INTENTS SET COMPLETED_AT')) {
+          const [completed_at, id] = boundParams;
+          const existing = uploadIntents.get(id);
+          if (existing && !existing.completed_at) {
+            uploadIntents.set(id, { ...existing, completed_at });
+          }
+          return { success: true };
+        }
+        if (s.startsWith('UPDATE UPLOAD_INTENTS SET CONFIRMED_AT')) {
+          const [confirmed_at, id] = boundParams;
+          const existing = uploadIntents.get(id);
+          if (existing && !existing.confirmed_at) {
+            uploadIntents.set(id, { ...existing, confirmed_at });
+          }
+          return { success: true };
+        }
+        if (s.startsWith('DELETE FROM UPLOAD_INTENTS')) {
+          const cutoff = boundParams[0];
+          for (const [k, v] of Array.from(uploadIntents.entries())) {
+            if (v.expires_at < cutoff) uploadIntents.delete(k);
+          }
+          return { success: true };
+        }
         if (s.startsWith('INSERT INTO METADATA_STATE')) {
           const [key, value, updated_at] = boundParams;
           metadataState.set(key, { key, value, updated_at });
@@ -537,6 +632,7 @@ export function createMockD1Database() {
     _sessions: sessions,
     _apiKeys: apiKeys,
     _attempts: attempts,
+    _uploadIntents: uploadIntents,
     prepare(sql: string) {
       return createStatement(sql);
     },

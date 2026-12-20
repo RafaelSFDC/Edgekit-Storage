@@ -492,6 +492,15 @@ Besides the master `API_KEY`, you can issue scoped keys (stored hashed in D1):
 Scopes: `read` (GET/HEAD), `write` (upload/delete), `admin` (webhooks, key management, metadata sync). Send a key with `X-API-Key`.
 When authenticating with the HttpOnly session cookie, every mutating request (including logout) must send `X-Edgekit-Request: 1`.
 
+### 15. Multipart Upload (large files)
+All endpoints require an API key with `write` scope:
+- `POST /api/upload/multipart` with `{ filename, mimeType, folder?, private? }` → `{ uploadId, key }`
+- `PUT /api/upload/multipart/:uploadId/part/:partNumber?key=<key>` (raw bytes, max 100 MB per part) → `{ partNumber, etag }`
+- `POST /api/upload/multipart/:uploadId/complete` with `{ key, parts: [{ partNumber, etag }] }`
+- `DELETE /api/upload/multipart/:uploadId?key=<key>` (abort)
+
+The presigned handshake response also includes `confirmUrl` and `intentId`: after the PUT, call `confirmUrl` (POST) to record metadata and permanently close the upload URL.
+
 ---
 
 ## 📦 Ready-to-Use Snippets by Language (Copy-Paste)
@@ -550,6 +559,7 @@ curl -X POST "https://storage.yourdomain.com/upload" \
 | `PUBLIC_URL` | String | `""` | R2 public domain (e.g. `https://media.yourdomain.com`). If empty, uses `/f/:key` Worker route |
 | `ALLOWED_MIME_TYPES` | String | `image/*,application/pdf` | Comma-separated allowed MIME types (`*` allows all) |
 | `MAX_FILE_SIZE_MB` | String | `25` | Maximum allowed file upload size in MB |
+| `MAX_PART_SIZE_MB` | String | `100` | Maximum size of a single multipart part in MB |
 | `ENABLE_WORKER_FALLBACK_STREAM` | String | `true` | If `true`, serves `/f/:key` when no custom public domain is configured |
 | `ALLOWED_ORIGINS` | String | `""` | Comma-separated allowed CORS origins (e.g. `http://localhost:3000,https://app.com`). If empty, only same-origin requests and localhost origins (when the API itself runs on localhost) are allowed |
 

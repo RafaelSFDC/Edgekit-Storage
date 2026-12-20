@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { AppContext } from '../env';
 import { apiSuccess } from '../utils/response';
+import { getStorage } from '../storage';
 
 export const healthRouter = new Hono<AppContext>();
 
@@ -10,7 +11,7 @@ healthRouter.get('/health', async (c) => {
 
   try {
     if (c.env?.BUCKET) {
-      await c.env.BUCKET.list({ limit: 1 });
+      await getStorage(c.env).list({ limit: 1 });
     } else if (c.env) {
       r2Status = 'missing_binding';
     }

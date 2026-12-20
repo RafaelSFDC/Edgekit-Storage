@@ -39,6 +39,8 @@ export interface Bindings {
    * Maximum allowed file upload size in Megabytes. Defaults to 25 MB.
    */
   MAX_FILE_SIZE_MB?: string;
+  /** Maximum size of a single multipart part in MB (default 100). */
+  MAX_PART_SIZE_MB?: string;
 
   /**
    * Whether to enable public file streaming via Worker route /f/:key as a fallback.

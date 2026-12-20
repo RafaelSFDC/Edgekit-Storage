@@ -252,7 +252,8 @@ export async function buildSignedUrl(
 export async function generateSignedUploadToken(
   key: string,
   secret: string,
-  expiresAt: number
+  expiresAt: number,
+  intentId?: string
 ): Promise<string> {
   if (!secret) {
     throw new Error('Signing secret is not configured');
@@ -268,7 +269,8 @@ export async function generateSignedUploadToken(
   );
 
   const cleanKey = key.replace(/^\/+/, '');
-  const data = enc.encode(`upload:${cleanKey}:${expiresAt}`);
+  // Binding the intent id into the signature prevents dropping the param.
+  const data = enc.encode(`upload:${cleanKey}:${expiresAt}${intentId ? `:${intentId}` : ''}`);
   const signature = await crypto.subtle.sign('HMAC', cryptoKey, data);
 
   return Array.from(new Uint8Array(signature))
@@ -283,7 +285,8 @@ export async function verifySignedUploadToken(
   key: string,
   secret: string,
   token: string,
-  expiresAt: number
+  expiresAt: number,
+  intentId?: string
 ): Promise<boolean> {
   if (!secret || !token) {
     return false;
@@ -294,7 +297,7 @@ export async function verifySignedUploadToken(
     return false;
   }
 
-  const expectedToken = await generateSignedUploadToken(key, secret, expiresAt);
+  const expectedToken = await generateSignedUploadToken(key, secret, expiresAt, intentId);
   return timingSafeEqualStr(token, expectedToken);
 }
 
@@ -306,15 +309,17 @@ export async function buildPresignedUploadUrl(options: {
   secret: string;
   requestUrl: string;
   expiresInSeconds?: number;
+  intentId?: string;
 }): Promise<{ uploadUrl: string; expiresAt: number; token: string }> {
-  const { key, secret, requestUrl, expiresInSeconds = 600 } = options;
+  const { key, secret, requestUrl, expiresInSeconds = 600, intentId } = options;
   const expiresAt = Math.floor(Date.now() / 1000) + expiresInSeconds;
   const cleanKey = key.replace(/^\/+/, '');
-  const token = await generateSignedUploadToken(cleanKey, secret, expiresAt);
+  const token = await generateSignedUploadToken(cleanKey, secret, expiresAt, intentId);
 
   const parsedRequest = new URL(requestUrl);
   const workerBase = `${parsedRequest.protocol}//${parsedRequest.host}`;
-  const uploadUrl = `${workerBase}/api/upload/presigned/${cleanKey}?token=${token}&expires=${expiresAt}`;
+  const intentQuery = intentId ? `&intent=${encodeURIComponent(intentId)}` : '';
+  const uploadUrl = `${workerBase}/api/upload/presigned/${cleanKey}?token=${token}&expires=${expiresAt}${intentQuery}`;
 
   return { uploadUrl, expiresAt, token };
 }

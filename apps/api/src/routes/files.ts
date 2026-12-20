@@ -7,6 +7,7 @@ import { resolveMimeType } from '../utils/mime';
 import { dispatchWebhookEvent } from '../services/webhook-dispatcher';
 import { streamStoredObject } from '../services/object-stream';
 import { deleteObjectMetadata } from '../db/objects';
+import { getStorage } from '../storage';
 
 export const filesRouter = new Hono<AppContext>();
 
@@ -109,24 +110,24 @@ filesRouter.get('/api/files', apiKeyAuth(), async (c) => {
   const delimiter = rawDelimiter && rawDelimiter.trim() !== '' ? rawDelimiter.trim() : undefined;
 
   try {
-    const listed = await c.env.BUCKET.list({
+    const listed = await getStorage(c.env).list({
       limit,
       cursor,
       prefix,
       delimiter,
-      include: ['httpMetadata', 'customMetadata'],
+      includeMetadata: true,
     });
 
     const objects = listed.objects.map((obj) => {
       const isPrivate = isPrivateObjectKey(obj.key);
-      const mimeType = resolveMimeType(obj.key, obj.httpMetadata?.contentType);
+      const mimeType = resolveMimeType(obj.key, obj.contentType);
       return {
         key: obj.key,
         size: obj.size,
         uploadedAt: obj.uploaded.toISOString(),
         mimeType,
         url: resolveFileUrl(obj.key, c.req.url, c.env.PUBLIC_URL, isPrivate),
-        etag: obj.httpEtag,
+        etag: obj.etag,
         customMetadata: obj.customMetadata,
         isPrivate,
       };
@@ -154,20 +155,20 @@ filesRouter.get('/api/files/:key{.*}/meta', apiKeyAuth(), async (c) => {
   }
 
   try {
-    const head = await c.env.BUCKET.head(key);
+    const head = await getStorage(c.env).head(key);
     if (!head) {
       return apiError(c, 'File not found', 404);
     }
 
     const isPrivate = isPrivateObjectKey(head.key);
-    const mimeType = resolveMimeType(head.key, head.httpMetadata?.contentType);
+    const mimeType = resolveMimeType(head.key, head.contentType);
     return apiSuccess(c, {
       key: head.key,
       size: head.size,
       uploadedAt: head.uploaded.toISOString(),
       mimeType,
       url: resolveFileUrl(head.key, c.req.url, c.env.PUBLIC_URL, isPrivate),
-      etag: head.httpEtag,
+      etag: head.etag,
       customMetadata: head.customMetadata,
       isPrivate,
     });
@@ -187,12 +188,13 @@ filesRouter.delete('/api/files/:key{.*}', apiKeyAuth(), async (c) => {
   }
 
   try {
-    const head = await c.env.BUCKET.head(key);
+    const storage = getStorage(c.env);
+    const head = await storage.head(key);
     if (!head) {
       return apiError(c, 'File not found', 404);
     }
 
-    await c.env.BUCKET.delete(key);
+    await storage.delete(key);
     await deleteObjectMetadata(c.env.DB, [key]);
     dispatchWebhookEvent(c, 'file.deleted', { key });
     return apiSuccess(c, {
@@ -235,7 +237,7 @@ filesRouter.post('/api/files/batch-delete', apiKeyAuth(), async (c) => {
   }
 
   try {
-    await c.env.BUCKET.delete(validKeys);
+    await getStorage(c.env).delete(validKeys);
     await deleteObjectMetadata(c.env.DB, validKeys);
     for (const k of validKeys) {
       dispatchWebhookEvent(c, 'file.deleted', { key: k });

@@ -488,6 +488,15 @@ Além da `API_KEY` mestre, você pode emitir chaves com escopo (armazenadas com 
 Escopos: `read` (GET/HEAD), `write` (upload/delete), `admin` (webhooks, gestão de chaves, sync de metadados). Envie via `X-API-Key`.
 Ao autenticar com o cookie de sessão HttpOnly, toda requisição mutante (incluindo logout) deve enviar `X-Edgekit-Request: 1`.
 
+### 15. Upload Multipart (arquivos grandes)
+Todos os endpoints exigem API key com escopo `write`:
+- `POST /api/upload/multipart` com `{ filename, mimeType, folder?, private? }` → `{ uploadId, key }`
+- `PUT /api/upload/multipart/:uploadId/part/:partNumber?key=<key>` (bytes crus, máx. 100 MB por parte) → `{ partNumber, etag }`
+- `POST /api/upload/multipart/:uploadId/complete` com `{ key, parts: [{ partNumber, etag }] }`
+- `DELETE /api/upload/multipart/:uploadId?key=<key>` (abortar)
+
+A resposta do handshake pré-assinado também inclui `confirmUrl` e `intentId`: após o PUT, chame `confirmUrl` (POST) para registrar metadados e fechar a URL de upload definitivamente.
+
 ---
 
 ## 📦 Snippets Prontos por Linguagem (Copy-Paste)
@@ -546,6 +555,7 @@ curl -X POST "https://storage.seudominio.com/upload" \
 | `PUBLIC_URL` | String | `""` | Domínio público do R2 (ex: `https://media.seusite.com`). Se vazio, usa rota `/f/:key` do Worker |
 | `ALLOWED_MIME_TYPES` | String | `image/*,application/pdf` | Tipos permitidos separados por vírgula (`*` para todos) |
 | `MAX_FILE_SIZE_MB` | String | `25` | Tamanho máximo permitido de upload em MB |
+| `MAX_PART_SIZE_MB` | String | `100` | Tamanho máximo de cada parte de upload multipart em MB |
 | `ENABLE_WORKER_FALLBACK_STREAM` | String | `true` | Se `true`, permite que `/f/:key` sirva arquivos caso não haja Custom Domain |
 | `ALLOWED_ORIGINS` | String | `""` | Domínios permitidos no CORS (ex: `http://localhost:3000,https://app.com`). Se vazio, só permite mesma origem e origens localhost (quando a própria API roda em localhost) |
 
