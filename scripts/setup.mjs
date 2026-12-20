@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 
 console.log('\n📦 ====================================================');
 console.log('   EdgeKit Storage — Quick Setup Wizard');
@@ -40,6 +41,15 @@ ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
   } else {
     console.log('ℹ️  File .dev.vars already exists. Preserving existing settings.\n');
   }
+}
+
+console.log('Applying local D1 migrations...');
+const migrate = spawnSync('pnpm', ['--filter', '@edgekit/api', 'db:migrate:local'], {
+  stdio: 'inherit',
+  shell: process.platform === 'win32',
+});
+if (migrate.status !== 0) {
+  console.log('⚠️  Could not apply migrations automatically. Run: pnpm db:migrate:local\n');
 }
 
 console.log('--- Recommended Next Steps ---');

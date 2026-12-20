@@ -2,7 +2,6 @@ import { Hono } from 'hono';
 import type { AppContext } from '../env';
 import { apiKeyAuth } from '../middleware/auth';
 import { apiError, apiSuccess } from '../utils/response';
-import { ensureD1Schema } from '../db/schema';
 import {
   generateWebhookSecret,
   deliverWebhook,
@@ -41,7 +40,7 @@ function normalizeBoolean(raw: unknown): boolean | null {
 // Require master API Key for all webhook management operations
 webhooksRouter.use('*', apiKeyAuth());
 
-// Middleware to ensure D1 is connected and schema initialized
+// Middleware to ensure D1 is connected (schema comes from migrations)
 webhooksRouter.use('*', async (c, next) => {
   if (!c.env.DB) {
     return apiError(
@@ -50,7 +49,6 @@ webhooksRouter.use('*', async (c, next) => {
       503
     );
   }
-  await ensureD1Schema(c.env.DB);
   return next();
 });
 

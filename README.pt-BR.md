@@ -92,13 +92,19 @@ O projeto conta com uma interface moderna construída em **React 19, Tailwind CS
    MAX_FILE_SIZE_MB=25
    ```
 
-4. **Inicie o servidor de desenvolvimento:**
+4. **Aplique o schema local do D1:**
+   ```bash
+   pnpm db:migrate:local
+   ```
+   Cria as tabelas de webhooks e de metadados de objetos no emulador local do D1 (repita após novas migrations).
+
+5. **Inicie o servidor de desenvolvimento:**
    ```bash
    pnpm dev
    ```
    O Wrangler iniciará um ambiente simulado local com emulador de R2 em `http://localhost:8787`.
 
-5. **Executar testes automatizados ponta a ponta:**
+6. **Executar testes automatizados ponta a ponta:**
    ```bash
    pnpm test
    ```
@@ -117,14 +123,23 @@ pnpm wrangler login
 pnpm wrangler r2 bucket create cloudflare-storage-bucket
 ```
 
-### 3. Configurar a Secret de API Key
+### 3. Criar o Banco D1 (Webhooks & Metadados)
+Webhooks, logs de entrega e o espelho de metadados dos objetos ficam no Cloudflare D1:
+```bash
+pnpm wrangler d1 create edgekit-storage-db
+# Copie o database_id retornado para apps/api/wrangler.jsonc
+pnpm db:migrate:remote
+```
+Para desenvolvimento local, rode `pnpm db:migrate:local` uma vez (e após novas migrations).
+
+### 4. Configurar a Secret de API Key
 Defina sua chave de API secreta nos servidores da Cloudflare:
 ```bash
 pnpm wrangler secret put API_KEY
 ```
 *(Digite sua chave segura quando solicitado)*
 
-### 4. (Recomendado) Configurar Domínio Público no R2
+### 5. (Recomendado) Configurar Domínio Público no R2
 Para que os arquivos públicos não consumam execuções de Worker:
 1. Acesse o **Cloudflare Dashboard** > **R2** > selecione seu bucket `cloudflare-storage-bucket`.
 2. Vá na aba **Settings** > **Public Access**.
@@ -138,7 +153,7 @@ Para que os arquivos públicos não consumam execuções de Worker:
    }
    ```
 
-### 5. Fazer Deploy
+### 6. Fazer Deploy
 ```bash
 pnpm deploy
 ```
@@ -445,6 +460,18 @@ export async function POST(req: Request) {
   return new Response(JSON.stringify({ received: true }), { status: 200 });
 }
 ```
+
+---
+
+### 13. Sincronização de Metadados (espelho D1)
+Reconcilia o espelho de metadados no D1 com o bucket R2 (o R2 continua sendo a fonte da verdade). Rode uma vez após atualizar um deploy existente, ou após gravar objetos direto no R2.
+
+- **Método**: `POST`
+- **Rota**: `/api/metadata/sync`
+- **Headers**: `X-API-Key: <sua-api-key>`
+- **Query**: `runId` e `cursor` (para retomar uma execução incompleta), `maxPages` (padrão 5, máximo 50)
+
+`GET /api/stats` lê desse espelho. Se ele estiver vazio e o R2 não, a API cai num scan limitado do R2 e retorna `metadataStale: true`.
 
 ---
 

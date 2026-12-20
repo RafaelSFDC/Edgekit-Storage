@@ -1,6 +1,5 @@
 import type { Context } from 'hono';
 import type { AppContext } from '../env';
-import { ensureD1Schema } from '../db/schema';
 import { timingSafeEqualStr } from '../utils/keys';
 
 export interface WebhookRecord {
@@ -488,8 +487,6 @@ export function dispatchWebhookEvent<T extends Record<string, any>>(
 
   const dispatchPromise = (async () => {
     try {
-      await ensureD1Schema(db);
-
       const result = await db
         .prepare('SELECT * FROM webhooks WHERE is_active = 1')
         .all<WebhookRecord>();

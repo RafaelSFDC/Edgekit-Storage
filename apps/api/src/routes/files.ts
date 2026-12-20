@@ -6,6 +6,7 @@ import { resolveFileUrl, verifySignedToken, buildSignedUrl, isPrivateStorageKey 
 import { resolveMimeType } from '../utils/mime';
 import { dispatchWebhookEvent } from '../services/webhook-dispatcher';
 import { streamStoredObject } from '../services/object-stream';
+import { deleteObjectMetadata } from '../db/objects';
 
 export const filesRouter = new Hono<AppContext>();
 
@@ -192,6 +193,7 @@ filesRouter.delete('/api/files/:key{.*}', apiKeyAuth(), async (c) => {
     }
 
     await c.env.BUCKET.delete(key);
+    await deleteObjectMetadata(c.env.DB, [key]);
     dispatchWebhookEvent(c, 'file.deleted', { key });
     return apiSuccess(c, {
       message: 'File deleted successfully',
@@ -234,6 +236,7 @@ filesRouter.post('/api/files/batch-delete', apiKeyAuth(), async (c) => {
 
   try {
     await c.env.BUCKET.delete(validKeys);
+    await deleteObjectMetadata(c.env.DB, validKeys);
     for (const k of validKeys) {
       dispatchWebhookEvent(c, 'file.deleted', { key: k });
     }

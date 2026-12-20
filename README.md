@@ -92,13 +92,19 @@ The project includes a modern web dashboard built with **React 19, Tailwind CSS,
    MAX_FILE_SIZE_MB=25
    ```
 
-4. **Start the local dev server:**
+4. **Apply the local D1 schema:**
+   ```bash
+   pnpm db:migrate:local
+   ```
+   Creates the webhook and object-metadata tables in the local D1 emulator (re-run after pulling new migrations).
+
+5. **Start the local dev server:**
    ```bash
    pnpm dev
    ```
    Wrangler will launch a local development server with an R2 emulator at `http://localhost:8787`.
 
-5. **Run automated end-to-end tests:**
+6. **Run automated end-to-end tests:**
    ```bash
    pnpm test
    ```
@@ -117,14 +123,23 @@ pnpm wrangler login
 pnpm wrangler r2 bucket create cloudflare-storage-bucket
 ```
 
-### 3. Set the Secret API Key
+### 3. Create the D1 Database (Webhooks & Metadata)
+Webhooks, delivery logs and the object-metadata mirror live in Cloudflare D1:
+```bash
+pnpm wrangler d1 create edgekit-storage-db
+# Copy the returned database_id into apps/api/wrangler.jsonc
+pnpm db:migrate:remote
+```
+For local development run `pnpm db:migrate:local` once (and after pulling new migrations).
+
+### 4. Set the Secret API Key
 Define your secret API Key on Cloudflare servers:
 ```bash
 pnpm wrangler secret put API_KEY
 ```
 *(Enter your secure key when prompted)*
 
-### 4. (Recommended) Configure Public Domain on R2
+### 5. (Recommended) Configure Public Domain on R2
 To serve public files directly without Worker invocations:
 1. Go to **Cloudflare Dashboard** > **R2** > select `cloudflare-storage-bucket`.
 2. Open the **Settings** tab > **Public Access**.
@@ -138,7 +153,7 @@ To serve public files directly without Worker invocations:
    }
    ```
 
-### 5. Deploy to Production
+### 6. Deploy to Production
 ```bash
 pnpm deploy
 ```
@@ -449,6 +464,18 @@ export async function POST(req: Request) {
   return new Response(JSON.stringify({ received: true }), { status: 200 });
 }
 ```
+
+---
+
+### 13. Metadata Sync (D1 mirror)
+Reconciles the D1 object-metadata mirror with the R2 bucket (R2 remains the source of truth). Run it once after upgrading an existing deployment, or after objects were written to R2 by another tool.
+
+- **Method**: `POST`
+- **Route**: `/api/metadata/sync`
+- **Headers**: `X-API-Key: <your-api-key>`
+- **Query Parameters**: `runId` and `cursor` (to resume an incomplete run), `maxPages` (default 5, max 50)
+
+`GET /api/stats` reads from this mirror. If the mirror is empty while R2 is not, it falls back to a bounded R2 scan and returns `metadataStale: true`.
 
 ---
 

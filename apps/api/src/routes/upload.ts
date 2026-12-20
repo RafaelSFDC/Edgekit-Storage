@@ -13,6 +13,7 @@ import {
   isPrivateStorageKey,
 } from '../utils/keys';
 import { dispatchWebhookEvent } from '../services/webhook-dispatcher';
+import { recordObject, type StoredObjectMetadata } from '../db/objects';
 
 export const uploadRouter = new Hono<AppContext>();
 
@@ -126,6 +127,8 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
   // Privacy is derived from the final key, never from the client flag alone.
   const effectiveIsPrivate = isPrivateStorageKey(key);
   const writtenKeys: string[] = [];
+  const metadataToRecord: StoredObjectMetadata[] = [];
+  const uploadedAt = new Date().toISOString();
 
   try {
     // Save original to Cloudflare R2 (custom keys must not overwrite silently)
@@ -136,7 +139,7 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
       },
       customMetadata: {
         originalName: file.name,
-        uploadedAt: new Date().toISOString(),
+        uploadedAt,
         uploadedVia: 'direct',
       },
     });
@@ -144,6 +147,15 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
       return apiError(c, 'A file already exists at this key', 409);
     }
     writtenKeys.push(key);
+    metadataToRecord.push({
+      key,
+      size: file.size,
+      mimeType,
+      etag: putResult.httpEtag,
+      isPrivate: effectiveIsPrivate,
+      originalName: file.name,
+      uploadedAt,
+    });
 
     const fileUrl = resolveFileUrl(key, c.req.url, c.env.PUBLIC_URL, effectiveIsPrivate);
 
@@ -171,7 +183,7 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
           originalName: variant.file.name,
           variantOf: key,
           variantName: variant.name,
-          uploadedAt: new Date().toISOString(),
+          uploadedAt,
           uploadedVia: 'direct',
         },
       });
@@ -180,6 +192,17 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
         throw new Error(`A variant file already exists at key '${variantKey}'`);
       }
       writtenKeys.push(variantKey);
+      metadataToRecord.push({
+        key: variantKey,
+        size: variant.file.size,
+        mimeType: variantMime,
+        etag: variantResult.httpEtag,
+        isPrivate: effectiveIsPrivate,
+        variantOf: key,
+        variantName: variant.name,
+        originalName: variant.file.name,
+        uploadedAt,
+      });
 
       const variantUrl = resolveFileUrl(variantKey, c.req.url, c.env.PUBLIC_URL, effectiveIsPrivate);
       variantsData[variant.name] = {
@@ -188,6 +211,11 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
         size: variant.file.size,
         mimeType: variantMime,
       };
+    }
+
+    // Mirror metadata in D1 (no-op when D1 is not configured).
+    for (const meta of metadataToRecord) {
+      await recordObject(c.env.DB, meta);
     }
 
     // Trigger file.uploaded webhook asynchronously via waitUntil
@@ -485,6 +513,16 @@ uploadRouter.put('/presigned/:key{.*}', async (c) => {
     const isPrivate = isPrivateStorageKey(key);
     const fileUrl = resolveFileUrl(key, c.req.url, c.env.PUBLIC_URL, isPrivate);
     const size = putResult?.size || totalBytes;
+
+    await recordObject(c.env.DB, {
+      key,
+      size,
+      mimeType: resolvedMime,
+      etag: putResult.httpEtag,
+      isPrivate,
+      originalName: key.split('/').pop() || key,
+      uploadedAt: new Date().toISOString(),
+    });
 
     // Trigger file.uploaded webhook asynchronously via waitUntil
     dispatchWebhookEvent(c, 'file.uploaded', {

@@ -229,6 +229,163 @@ describe('Backend hardening (Phase 0)', () => {
     });
   });
 
+  describe('D1 metadata mirror', () => {
+    async function upload(
+      env: ReturnType<typeof createMockEnv>,
+      name: string,
+      isPrivate: boolean,
+      folder?: string
+    ): Promise<any> {
+      const formData = new FormData();
+      formData.append('file', new File([new Uint8Array(100)], name, { type: 'image/png' }));
+      if (folder) formData.append('folder', folder);
+      if (isPrivate) formData.append('private', 'true');
+
+      const res = await app.fetch(
+        new Request('http://localhost/api/upload', {
+          method: 'POST',
+          headers: apiHeaders(),
+          body: formData,
+        }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(res.status).toBe(201);
+      return res.json();
+    }
+
+    it('records uploads and serves stats from D1 after a complete sync', async () => {
+      const env = createMockEnv();
+      await upload(env, 'a.png', false, 'avatars');
+      await upload(env, 'b.png', true);
+
+      // Without a completed sync the mirror must not be trusted.
+      const before: any = await (
+        await app.fetch(new Request('http://localhost/api/stats', { headers: apiHeaders() }), env, createMockExecutionContext())
+      ).json();
+      expect(before.data.metadataStale).toBe(true);
+
+      const sync = await app.fetch(
+        new Request('http://localhost/api/metadata/sync', { method: 'POST', headers: apiHeaders() }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(sync.status).toBe(200);
+
+      const res = await app.fetch(
+        new Request('http://localhost/api/stats', { headers: apiHeaders() }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(res.status).toBe(200);
+      const json: any = await res.json();
+      expect(json.data).toEqual({
+        totalFiles: 2,
+        totalBytes: 200,
+        privateFiles: 1,
+        publicFiles: 1,
+        foldersCount: 2,
+      });
+    });
+
+    it('preserves variant linkage across a sync', async () => {
+      const env = createMockEnv();
+      const formData = new FormData();
+      formData.append('file', new File([new Uint8Array(10)], 'main.png', { type: 'image/png' }));
+      formData.append('variant_thumb', new File([new Uint8Array(5)], 'main_thumb.png', { type: 'image/png' }));
+
+      const uploadRes = await app.fetch(
+        new Request('http://localhost/api/upload', {
+          method: 'POST',
+          headers: apiHeaders(),
+          body: formData,
+        }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(uploadRes.status).toBe(201);
+      const uploaded: any = await uploadRes.json();
+
+      await app.fetch(
+        new Request('http://localhost/api/metadata/sync', { method: 'POST', headers: apiHeaders() }),
+        env,
+        createMockExecutionContext()
+      );
+
+      const variant = (env.DB as any)._objects.get(uploaded.data.variants.thumb.key);
+      expect(variant.variant_of).toBe(uploaded.data.key);
+      expect(variant.variant_name).toBe('thumb');
+    });
+
+    it('removes metadata when an object is deleted', async () => {
+      const env = createMockEnv();
+      const uploaded = await upload(env, 'c.png', false);
+
+      const del = await app.fetch(
+        new Request(`http://localhost/api/files/${uploaded.data.key}`, {
+          method: 'DELETE',
+          headers: apiHeaders(),
+        }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(del.status).toBe(200);
+
+      const objects = (env.DB as any)._objects as Map<string, unknown>;
+      expect(objects.has(uploaded.data.key)).toBe(false);
+    });
+  });
+
+  describe('metadata sync', () => {
+    it('backfills from R2 and prunes objects that disappeared', async () => {
+      const env = createMockEnv();
+      const ctx = createMockExecutionContext();
+      await env.BUCKET.put('images/old.png', new Uint8Array(10));
+      await env.BUCKET.put('private/old.bin', new Uint8Array(20));
+
+      const first = await app.fetch(
+        new Request('http://localhost/api/metadata/sync', { method: 'POST', headers: apiHeaders() }),
+        env,
+        ctx
+      );
+      expect(first.status).toBe(200);
+      expect((await first.json() as any).data).toMatchObject({ synced: 2, pruned: 0, complete: true });
+
+      const stats = await app.fetch(
+        new Request('http://localhost/api/stats', { headers: apiHeaders() }),
+        env,
+        ctx
+      );
+      expect((await stats.json() as any).data).toMatchObject({
+        totalFiles: 2,
+        totalBytes: 30,
+        privateFiles: 1,
+      });
+
+      await env.BUCKET.delete('images/old.png');
+      const second = await app.fetch(
+        new Request('http://localhost/api/metadata/sync', { method: 'POST', headers: apiHeaders() }),
+        env,
+        ctx
+      );
+      expect((await second.json() as any).data).toMatchObject({ synced: 1, pruned: 1, complete: true });
+    });
+
+    it('falls back to R2 when the mirror is empty but R2 is not', async () => {
+      const env = createMockEnv();
+      await env.BUCKET.put('uploads/a.png', new Uint8Array(5));
+
+      const res = await app.fetch(
+        new Request('http://localhost/api/stats', { headers: apiHeaders() }),
+        env,
+        createMockExecutionContext()
+      );
+      const json: any = await res.json();
+      expect(json.data.totalFiles).toBe(1);
+      expect(json.data.metadataStale).toBe(true);
+    });
+  });
+
   describe('write preconditions', () => {
     it('rejects a second presigned upload to the same key without overwriting', async () => {
       const env = createMockEnv();

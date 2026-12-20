@@ -37,8 +37,9 @@ describe('GET /api/stats Suite', () => {
     });
   });
 
-  it('GET /api/stats should correctly aggregate file counts, bytes, and folders', async () => {
-    const env = createMockEnv();
+  it('GET /api/stats should correctly aggregate file counts, bytes, and folders (R2 fallback)', async () => {
+    // No D1: exercises the bounded bucket-scan fallback.
+    const env = createMockEnv({ DB: undefined });
     const ctx = createMockExecutionContext();
 
     // Populate mock bucket with files

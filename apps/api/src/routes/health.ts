@@ -61,6 +61,7 @@ healthRouter.get('/api', (c) => {
       executePresignedUpload: 'PUT /api/upload/presigned/:key (Public with HMAC token)',
       listFiles: 'GET /api/files (Requires API Key)',
       stats: 'GET /api/stats (Requires API Key)',
+      syncMetadata: 'POST /api/metadata/sync (Requires API Key)',
       deleteFile: 'DELETE /api/files/:key (Requires API Key)',
       streamPublic: 'GET /f/:key (?download=true)',
       streamPrivate: 'GET /private/:key (?download=true)',

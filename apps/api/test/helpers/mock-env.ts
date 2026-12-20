@@ -216,6 +216,8 @@ export function createMockR2Bucket() {
 export function createMockD1Database() {
   const webhooks = new Map<string, any>();
   const deliveries = new Map<string, any>();
+  const objects = new Map<string, any>();
+  const metadataState = new Map<string, any>();
 
   function createStatement(sql: string, boundParams: any[] = []) {
     return {
@@ -281,6 +283,26 @@ export function createMockD1Database() {
           const d = deliveries.get(dId);
           if (d && d.webhook_id === whId) return d as T;
           return null;
+        }
+        if (s.includes('FROM METADATA_STATE WHERE KEY = ?')) {
+          return (metadataState.get(boundParams[0]) ?? null) as T;
+        }
+        if (s.includes('FROM OBJECTS') && s.includes('COUNT(*)')) {
+          const values = Array.from(objects.values());
+          return {
+            total_files: values.length,
+            total_bytes: values.reduce((acc, o) => acc + Number(o.size || 0), 0),
+            private_files: values.filter((o) => o.is_private === 1).length,
+            public_files: values.filter((o) => o.is_private === 0).length,
+          } as T;
+        }
+        if (s.includes('FROM OBJECTS') && s.includes('COUNT(DISTINCT FOLDER)')) {
+          const folders = new Set(
+            Array.from(objects.values())
+              .map((o) => o.folder)
+              .filter(Boolean)
+          );
+          return { folders_count: folders.size } as T;
         }
         return null;
       },
@@ -348,6 +370,57 @@ export function createMockD1Database() {
           webhooks.delete(boundParams[0]);
           return { success: true };
         }
+        if (s.startsWith('INSERT INTO METADATA_STATE')) {
+          const [key, value, updated_at] = boundParams;
+          metadataState.set(key, { key, value, updated_at });
+          return { success: true };
+        }
+        if (s.startsWith('INSERT INTO OBJECTS')) {
+          const [
+            key,
+            size,
+            mime_type,
+            etag,
+            is_private,
+            folder,
+            variant_of,
+            variant_name,
+            original_name,
+            uploaded_at,
+            last_seen_at,
+          ] = boundParams;
+          objects.set(key, {
+            key,
+            size,
+            mime_type,
+            etag,
+            is_private,
+            folder,
+            variant_of,
+            variant_name,
+            original_name,
+            uploaded_at,
+            last_seen_at: last_seen_at ?? null,
+          });
+          return { success: true };
+        }
+        if (s.startsWith('DELETE FROM OBJECTS')) {
+          if (s.includes('LAST_SEEN_AT')) {
+            const runId = boundParams[0];
+            let changes = 0;
+            for (const [k, o] of Array.from(objects.entries())) {
+              if (o.last_seen_at !== null && o.last_seen_at !== undefined && o.last_seen_at !== runId) {
+                objects.delete(k);
+                changes++;
+              }
+            }
+            return { success: true, meta: { changes } };
+          }
+          for (const k of boundParams) {
+            objects.delete(k);
+          }
+          return { success: true };
+        }
         if (s.startsWith('INSERT INTO WEBHOOK_DELIVERIES')) {
           const [
             id,
@@ -387,6 +460,8 @@ export function createMockD1Database() {
   return {
     _webhooks: webhooks,
     _deliveries: deliveries,
+    _objects: objects,
+    _metadataState: metadataState,
     prepare(sql: string) {
       return createStatement(sql);
     },

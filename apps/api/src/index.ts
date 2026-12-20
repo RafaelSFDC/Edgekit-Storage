@@ -7,6 +7,7 @@ import { uploadRouter } from './routes/upload';
 import { filesRouter } from './routes/files';
 import { webhooksRouter } from './routes/webhooks';
 import { statsRouter } from './routes/stats';
+import { metadataRouter } from './routes/metadata';
 import { apiError } from './utils/response';
 import { pruneOldWebhookDeliveries } from './services/webhook-dispatcher';
 
@@ -61,6 +62,7 @@ app.use(
 app.route('/api/auth', authRouter);
 app.route('/api/webhooks', webhooksRouter);
 app.route('/api/stats', statsRouter);
+app.route('/api/metadata', metadataRouter);
 app.route('/api/upload', uploadRouter);
 // Documented legacy paths (/upload, /upload/presigned) kept as aliases.
 app.route('/upload', uploadRouter);
