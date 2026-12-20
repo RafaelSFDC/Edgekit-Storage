@@ -15,6 +15,7 @@ import { WebhooksPage } from './pages/WebhooksPage';
 import { useAuth } from './context/auth-context';
 import { useI18n } from './i18n/context';
 import { EdgekitLogo } from './components/common/EdgekitLogo';
+import { Button } from './components/ui/button';
 
 /**
  * Componente Guardião da Dashboard:
@@ -22,7 +23,7 @@ import { EdgekitLogo } from './components/common/EdgekitLogo';
  * Se estiver autenticado, renderiza o DashboardLayout.
  */
 const DashboardGuard: React.FC = () => {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, authError, retryAuth } = useAuth();
   const { t } = useI18n();
 
   if (isLoading) {
@@ -32,6 +33,18 @@ const DashboardGuard: React.FC = () => {
           <EdgekitLogo size={28} module="storage" />
         </div>
         <p className="text-xs text-muted-foreground animate-pulse">{t.common.loading}</p>
+      </div>
+    );
+  }
+
+  // A failed auth check is not the same as being logged out.
+  if (authError) {
+    return (
+      <div className="flex min-h-svh w-full flex-col items-center justify-center bg-background text-foreground gap-3">
+        <p className="text-sm font-medium">{t.common.error}</p>
+        <Button variant="outline" size="sm" onClick={retryAuth}>
+          {t.common.retry}
+        </Button>
       </div>
     );
   }

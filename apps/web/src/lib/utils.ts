@@ -61,6 +61,21 @@ export function copyToClipboard(text: string): Promise<boolean> {
 }
 
 /**
+ * Returns the URL only when it is http(s), otherwise null.
+ * Guards href/src attributes fed by server-provided values.
+ */
+export function toSafeUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw, window.location.origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Extracts logical folder from a storage key, correctly ignoring 'private/' prefix
  * and temporal YYYY/MM partitions.
  * Format: [private/][folder/][YYYY/MM/][id].[ext]

@@ -13,6 +13,31 @@ import {
 
 export const webhooksRouter = new Hono<AppContext>();
 
+const KNOWN_EVENTS = new Set(['*', 'file.uploaded', 'file.downloaded', 'file.deleted', 'ping']);
+const MAX_NAME_LENGTH = 100;
+const MAX_URL_LENGTH = 2048;
+const MAX_SECRET_LENGTH = 256;
+const MAX_PREFIX_LENGTH = 512;
+const MAX_EVENTS = 20;
+
+/** Validates and de-duplicates event subscriptions, or returns null if invalid. */
+function normalizeEvents(raw: unknown): string[] | null {
+  if (raw === undefined) return ['*'];
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_EVENTS) return null;
+  const events = raw.map((e) => String(e).trim()).filter(Boolean);
+  if (events.length === 0) return null;
+  if (events.some((e) => !KNOWN_EVENTS.has(e))) return null;
+  return [...new Set(events)];
+}
+
+/** Strict boolean parsing so the string "false" never becomes active. */
+function normalizeBoolean(raw: unknown): boolean | null {
+  if (typeof raw === 'boolean') return raw;
+  if (raw === 1) return true;
+  if (raw === 0) return false;
+  return null;
+}
+
 // Require master API Key for all webhook management operations
 webhooksRouter.use('*', apiKeyAuth());
 
@@ -127,9 +152,19 @@ webhooksRouter.post('/', async (c) => {
   if (!name || typeof name !== 'string' || name.trim() === '') {
     return apiError(c, 'Field "name" is required', 400);
   }
+  if (name.trim().length > MAX_NAME_LENGTH) {
+    return apiError(c, `Field "name" must be at most ${MAX_NAME_LENGTH} characters`, 400);
+  }
 
   if (!url || typeof url !== 'string' || url.trim() === '') {
     return apiError(c, 'Field "url" is required', 400);
+  }
+  if (url.trim().length > MAX_URL_LENGTH) {
+    return apiError(c, `Field "url" must be at most ${MAX_URL_LENGTH} characters`, 400);
+  }
+
+  if (secret !== undefined && typeof secret === 'string' && secret.trim().length > MAX_SECRET_LENGTH) {
+    return apiError(c, `Field "secret" must be at most ${MAX_SECRET_LENGTH} characters`, 400);
   }
 
   const trimmedUrl = url.trim();
@@ -145,14 +180,31 @@ webhooksRouter.post('/', async (c) => {
     );
   }
 
-  const validEvents = Array.isArray(events) && events.length > 0
-    ? events.map((e) => String(e).trim()).filter(Boolean)
-    : ['*'];
+  const validEvents = normalizeEvents(events);
+  if (!validEvents) {
+    return apiError(
+      c,
+      `Field "events" must be a non-empty array of known events: ${[...KNOWN_EVENTS].join(', ')}`,
+      400
+    );
+  }
+
+  const parsedActive = normalizeBoolean(isActive);
+  if (parsedActive === null) {
+    return apiError(c, 'Field "isActive" must be a boolean', 400);
+  }
+
+  if (filterPrefix !== undefined && filterPrefix !== null && typeof filterPrefix !== 'string') {
+    return apiError(c, 'Field "filterPrefix" must be a string or null', 400);
+  }
+  const cleanPrefix =
+    typeof filterPrefix === 'string' && filterPrefix.trim()
+      ? filterPrefix.trim().replace(/^\/+/, '').slice(0, MAX_PREFIX_LENGTH)
+      : null;
 
   const webhookId = `wh_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`;
   const webhookSecret = typeof secret === 'string' && secret.trim() ? secret.trim() : generateWebhookSecret();
   const nowIso = new Date().toISOString();
-  const cleanPrefix = typeof filterPrefix === 'string' && filterPrefix.trim() ? filterPrefix.trim().replace(/^\/+/, '') : null;
 
   const db = c.env.DB!;
   try {
@@ -168,7 +220,7 @@ webhooksRouter.post('/', async (c) => {
         webhookSecret,
         JSON.stringify(validEvents),
         cleanPrefix,
-        isActive ? 1 : 0,
+        parsedActive ? 1 : 0,
         nowIso,
         nowIso
       )
@@ -183,7 +235,7 @@ webhooksRouter.post('/', async (c) => {
         secret: webhookSecret,
         events: validEvents,
         filterPrefix: cleanPrefix,
-        isActive: Boolean(isActive),
+        isActive: parsedActive,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -275,6 +327,9 @@ webhooksRouter.put('/:id', async (c) => {
     if (typeof body.name !== 'string' || body.name.trim() === '') {
       return apiError(c, 'Field "name" must be a non-empty string', 400);
     }
+    if (body.name.trim().length > MAX_NAME_LENGTH) {
+      return apiError(c, `Field "name" must be at most ${MAX_NAME_LENGTH} characters`, 400);
+    }
   }
   const name = typeof body.name === 'string' ? body.name.trim() : existing.name;
 
@@ -284,6 +339,9 @@ webhooksRouter.put('/:id', async (c) => {
       return apiError(c, 'Field "url" must be a string', 400);
     }
     url = body.url.trim();
+    if (url.length > MAX_URL_LENGTH) {
+      return apiError(c, `Field "url" must be at most ${MAX_URL_LENGTH} characters`, 400);
+    }
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       return apiError(c, 'Field "url" must be a valid HTTP or HTTPS address', 400);
     }
@@ -299,23 +357,41 @@ webhooksRouter.put('/:id', async (c) => {
   if (body.secret !== undefined && typeof body.secret !== 'string') {
     return apiError(c, 'Field "secret" must be a string', 400);
   }
+  if (typeof body.secret === 'string' && body.secret.trim().length > MAX_SECRET_LENGTH) {
+    return apiError(c, `Field "secret" must be at most ${MAX_SECRET_LENGTH} characters`, 400);
+  }
   const secret = typeof body.secret === 'string' && body.secret.trim() ? body.secret.trim() : existing.secret;
 
-  if (body.events !== undefined && (!Array.isArray(body.events) || body.events.some((e) => typeof e !== 'string'))) {
-    return apiError(c, 'Field "events" must be an array of event strings', 400);
+  let events = existing.events;
+  if (body.events !== undefined) {
+    const normalized = normalizeEvents(body.events);
+    if (!normalized) {
+      return apiError(
+        c,
+        `Field "events" must be a non-empty array of known events: ${[...KNOWN_EVENTS].join(', ')}`,
+        400
+      );
+    }
+    events = JSON.stringify(normalized);
   }
-  const events = body.events !== undefined
-    ? JSON.stringify(body.events.map((e) => String(e).trim()).filter(Boolean))
-    : existing.events;
 
   if (body.filterPrefix !== undefined && body.filterPrefix !== null && typeof body.filterPrefix !== 'string') {
     return apiError(c, 'Field "filterPrefix" must be a string or null', 400);
   }
   const filterPrefix = body.filterPrefix !== undefined
-    ? (typeof body.filterPrefix === 'string' && body.filterPrefix.trim() ? body.filterPrefix.trim().replace(/^\/+/, '') : null)
+    ? (typeof body.filterPrefix === 'string' && body.filterPrefix.trim()
+        ? body.filterPrefix.trim().replace(/^\/+/, '').slice(0, MAX_PREFIX_LENGTH)
+        : null)
     : existing.filter_prefix;
 
-  const isActive = body.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active;
+  let isActive = existing.is_active;
+  if (body.isActive !== undefined) {
+    const parsed = normalizeBoolean(body.isActive);
+    if (parsed === null) {
+      return apiError(c, 'Field "isActive" must be a boolean', 400);
+    }
+    isActive = parsed ? 1 : 0;
+  }
   const nowIso = new Date().toISOString();
 
   try {

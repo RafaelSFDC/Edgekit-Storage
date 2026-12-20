@@ -20,6 +20,7 @@ export interface Translations {
     save: string;
     download: string;
     preview: string;
+    retry: string;
   };
   breadcrumbs: {
     home: string;
@@ -49,6 +50,7 @@ export interface Translations {
     signOut: string;
     language: string;
     appearance: string;
+    userMenu: string;
   };
   login: {
     title: string;
@@ -59,6 +61,8 @@ export interface Translations {
     submitting: string;
     invalidPasskey: string;
     secureNote: string;
+    showPassword: string;
+    hidePassword: string;
   };
   overview: {
     title: string;

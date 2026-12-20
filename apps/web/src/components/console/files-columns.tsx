@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { StorageObject } from '../../types';
 import type { Translations } from '../../i18n/types';
+import { toSafeUrl } from '../../lib/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -257,6 +258,7 @@ export const filesColumns: ColumnDef<StorageObject>[] = [
     cell: ({ row, table }) => {
       const file = row.original;
       const meta = table.options.meta as FilesTableMeta | undefined;
+      const safeUrl = toSafeUrl(file.url);
 
       const handleCopyUrl = async () => {
         const success = await copyToClipboard(file.url);
@@ -295,14 +297,16 @@ export const filesColumns: ColumnDef<StorageObject>[] = [
                 </DropdownMenuItem>
               )}
 
-              <DropdownMenuItem
-                render={
-                  <a href={file.url} target="_blank" rel="noopener noreferrer" className="flex items-center">
-                    <ExternalLink className="size-4 mr-2" />
-                    <span>{meta?.t?.console.openNewTab || 'Abrir em Nova Aba'}</span>
-                  </a>
-                }
-              />
+              {safeUrl && (
+                <DropdownMenuItem
+                  render={
+                    <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="flex items-center">
+                      <ExternalLink className="size-4 mr-2" />
+                      <span>{meta?.t?.console.openNewTab || 'Abrir em Nova Aba'}</span>
+                    </a>
+                  }
+                />
+              )}
 
               <DropdownMenuSeparator />
 

@@ -69,7 +69,9 @@ export function isSafeWebhookUrl(rawUrl: string): boolean {
     if (
       hostname === '[::]' ||
       hostname === '[::1]' ||
-      hostname.startsWith('[::ffff:127.') ||
+      // IPv4-mapped IPv6 can smuggle any blocked IPv4 (e.g. [::ffff:169.254.169.254],
+      // normalized by URL to [::ffff:a9fe:a9fe]); refuse the whole class.
+      hostname.startsWith('[::ffff:') ||
       hostname.startsWith('[fe8') ||
       hostname.startsWith('[fe9') ||
       hostname.startsWith('[fea') ||
@@ -237,6 +239,72 @@ export function doesWebhookMatch(
   return true;
 }
 
+const MAX_WEBHOOK_REDIRECTS = 2;
+const MAX_LOGGED_RESPONSE_BYTES = 4096;
+
+/**
+ * Follows at most MAX_WEBHOOK_REDIRECTS redirects, re-validating every hop
+ * against the SSRF guard (the initial URL check alone is not enough).
+ */
+async function fetchWebhookWithSafeRedirects(
+  url: string,
+  init: RequestInit
+): Promise<Response> {
+  let currentUrl = url;
+  for (let hop = 0; hop <= MAX_WEBHOOK_REDIRECTS; hop++) {
+    if (!isSafeWebhookUrl(currentUrl)) {
+      throw new Error('Blocked delivery to internal or unsafe IP address (SSRF protection)');
+    }
+    const response = await fetch(currentUrl, { ...init, redirect: 'manual' });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => {});
+      if (!location) return response;
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    return response;
+  }
+  throw new Error('Too many webhook redirects');
+}
+
+/**
+ * Reads at most maxBytes from a response body so a malicious endpoint cannot
+ * exhaust Worker memory with a multi-gigabyte reply.
+ */
+async function readResponseSnippet(
+  response: Response,
+  maxBytes = MAX_LOGGED_RESPONSE_BYTES
+): Promise<string | null> {
+  if (!response.body) return null;
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = maxBytes - total;
+      const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return new TextDecoder().decode(merged).slice(0, 1000);
+}
+
 /**
  * Execute a single HTTP webhook delivery and save log to D1
  */
@@ -283,7 +351,7 @@ export async function deliverWebhook({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000); // 5s timeout
 
-    const response = await fetch(webhook.url, {
+    const response = await fetchWebhookWithSafeRedirects(webhook.url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -302,8 +370,7 @@ export async function deliverWebhook({
     isSuccess = response.ok;
 
     try {
-      const text = await response.text();
-      responseBody = text.slice(0, 1000); // Truncate to first 1000 chars for logging
+      responseBody = await readResponseSnippet(response);
     } catch {
       responseBody = null;
     }

@@ -18,7 +18,35 @@ export function sanitizeSegment(segment: string): string {
     .replace(/\.\.+/g, '') // remove ..
     .replace(/[^\w\d\-_./]/gi, '_') // only allow alphanumeric, dashes, underscores, dots, slashes
     .replace(/\/+/g, '/') // replace multiple slashes with single slash
+    .split('/')
+    .filter((part) => part && part !== '.' && part !== '..')
+    .map((part) => part.slice(0, 128)) // cap each segment to keep R2 keys bounded
+    .join('/')
     .replace(/^\/+|\/+$/g, ''); // trim leading and trailing slashes
+}
+
+/**
+ * Single source of truth for the reserved private prefix.
+ * Some backends/proxies are case-insensitive, so the check is too.
+ */
+export function isPrivateStorageKey(key: string): boolean {
+  return key.replace(/^\/+/, '').toLowerCase().startsWith('private/');
+}
+
+/**
+ * Removes reserved leading segments from user-supplied paths.
+ * `private/` is owned by the server: a public upload must never be stored
+ * there, otherwise it is listed as private but served as public.
+ */
+function stripReservedPrefix(path: string, isPrivate: boolean): string {
+  let segments = path.split('/').filter(Boolean);
+  while (segments[0]?.toLowerCase() === 'private') {
+    segments = segments.slice(1);
+  }
+  if (isPrivate) {
+    segments = ['private', ...segments];
+  }
+  return segments.join('/');
 }
 
 /**
@@ -28,14 +56,9 @@ export function sanitizeSegment(segment: string): string {
 export function generateStorageKey(options: GenerateKeyOptions): string {
   const parts: string[] = [];
 
-  // Prefix with 'private/' if marked as private
-  if (options.isPrivate) {
-    parts.push('private');
-  }
-
-  // Include custom folder if provided
+  // Include custom folder if provided (reserved prefixes are stripped)
   if (options.folder) {
-    const cleanFolder = sanitizeSegment(options.folder);
+    const cleanFolder = stripReservedPrefix(sanitizeSegment(options.folder), false);
     if (cleanFolder) {
       parts.push(cleanFolder);
     }
@@ -43,18 +66,10 @@ export function generateStorageKey(options: GenerateKeyOptions): string {
 
   // If a full customName is specified, use it directly (sanitized)
   if (options.customName) {
-    let cleanCustom = sanitizeSegment(options.customName);
-    // Strip leading private/ to prevent path prefix poisoning or double private
-    cleanCustom = cleanCustom.replace(/^private\/+/, '');
-    // Clean any empty or traversal segments
-    cleanCustom = cleanCustom
-      .split('/')
-      .filter((s) => s && s !== '.' && s !== '..')
-      .join('/');
-
+    const cleanCustom = stripReservedPrefix(sanitizeSegment(options.customName), false);
     if (cleanCustom) {
       parts.push(cleanCustom);
-      return parts.join('/');
+      return finalizeKey(parts, options.isPrivate);
     }
   }
 
@@ -65,20 +80,23 @@ export function generateStorageKey(options: GenerateKeyOptions): string {
   parts.push(`${year}/${month}`);
 
   const id = nanoid(10);
-  const ext = getExtensionFromFilename(options.filename);
+  const ext = getExtensionFromFilename(options.filename).slice(0, 16);
   const extSuffix = ext ? `.${ext}` : '';
 
   if (options.preserveName) {
     // Keep sanitized original base name with id prefix to prevent collisions
-    const baseName = sanitizeSegment(
-      options.filename.replace(/\.[^/.]+$/, '')
-    );
-    parts.push(`${id}_${baseName}${extSuffix}`);
+    const baseName = sanitizeSegment(options.filename.replace(/\.[^/.]+$/, '')).slice(0, 80);
+    parts.push(baseName ? `${id}_${baseName}${extSuffix}` : `${id}${extSuffix}`);
   } else {
     parts.push(`${id}${extSuffix}`);
   }
 
-  return parts.join('/');
+  return finalizeKey(parts, options.isPrivate);
+}
+
+function finalizeKey(parts: string[], isPrivate?: boolean): string {
+  const key = parts.filter(Boolean).join('/').slice(0, 512);
+  return isPrivate ? `private/${key}` : key;
 }
 
 /**
@@ -131,6 +149,9 @@ export async function generateSignedToken(
   secret: string,
   expiresAt: number
 ): Promise<string> {
+  if (!secret) {
+    throw new Error('Signing secret is not configured');
+  }
   const enc = new TextEncoder();
   const keyData = enc.encode(secret);
   const cryptoKey = await crypto.subtle.importKey(
@@ -141,10 +162,36 @@ export async function generateSignedToken(
     ['sign']
   );
 
-  const cleanKey = key.replace(/^\/+/, '').replace(/^private\//, '');
-  const data = enc.encode(`${cleanKey}:${expiresAt}`);
+  // v2 binds the full canonical key (including private/) so a token minted
+  // for a public key can never unlock the private one.
+  const cleanKey = key.replace(/^\/+/, '');
+  const data = enc.encode(`v2:${cleanKey}:${expiresAt}`);
   const signature = await crypto.subtle.sign('HMAC', cryptoKey, data);
 
+  return Array.from(new Uint8Array(signature))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Legacy (pre-v2) token format, kept only to verify links issued before the
+ * upgrade until they expire.
+ */
+async function generateLegacySignedToken(
+  key: string,
+  secret: string,
+  expiresAt: number
+): Promise<string> {
+  const enc = new TextEncoder();
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const cleanKey = key.replace(/^\/+/, '').replace(/^private\//, '');
+  const signature = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(`${cleanKey}:${expiresAt}`));
   return Array.from(new Uint8Array(signature))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
@@ -159,13 +206,23 @@ export async function verifySignedToken(
   token: string,
   expiresAt: number
 ): Promise<boolean> {
+  if (!secret || !token) {
+    return false;
+  }
+
   const now = Math.floor(Date.now() / 1000);
   if (now > expiresAt) {
     return false;
   }
 
   const expectedToken = await generateSignedToken(key, secret, expiresAt);
-  return timingSafeEqualStr(token, expectedToken);
+  if (timingSafeEqualStr(token, expectedToken)) {
+    return true;
+  }
+
+  // Backwards compatibility for links issued before the v2 binding.
+  const legacyToken = await generateLegacySignedToken(key, secret, expiresAt);
+  return timingSafeEqualStr(token, legacyToken);
 }
 
 /**
@@ -197,6 +254,9 @@ export async function generateSignedUploadToken(
   secret: string,
   expiresAt: number
 ): Promise<string> {
+  if (!secret) {
+    throw new Error('Signing secret is not configured');
+  }
   const enc = new TextEncoder();
   const keyData = enc.encode(secret);
   const cryptoKey = await crypto.subtle.importKey(
@@ -225,6 +285,10 @@ export async function verifySignedUploadToken(
   token: string,
   expiresAt: number
 ): Promise<boolean> {
+  if (!secret || !token) {
+    return false;
+  }
+
   const now = Math.floor(Date.now() / 1000);
   if (now > expiresAt) {
     return false;
@@ -259,6 +323,9 @@ export async function buildPresignedUploadUrl(options: {
  * Generates an HMAC-SHA256 signed session token (<timestamp>.<signatureHex>)
  */
 export async function generateSessionToken(secret: string): Promise<string> {
+  if (!secret) {
+    throw new Error('Signing secret is not configured');
+  }
   const timestamp = Math.floor(Date.now() / 1000);
   const enc = new TextEncoder();
   const keyData = enc.encode(secret);
@@ -287,7 +354,7 @@ export async function verifySessionToken(
   secret: string,
   maxAgeSeconds = 60 * 60 * 24 * 7 // 7 days
 ): Promise<boolean> {
-  if (!token || typeof token !== 'string') return false;
+  if (!secret || !token || typeof token !== 'string') return false;
 
   const dotIdx = token.indexOf('.');
   if (dotIdx === -1) return false;

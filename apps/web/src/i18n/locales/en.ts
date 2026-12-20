@@ -20,6 +20,7 @@ export const en: Translations = {
     save: 'Save',
     download: 'Download',
     preview: 'Preview',
+    retry: 'Retry',
   },
   breadcrumbs: {
     home: 'Home',
@@ -49,6 +50,7 @@ export const en: Translations = {
     signOut: 'Sign out',
     language: 'Language',
     appearance: 'Appearance',
+    userMenu: 'User menu',
   },
   login: {
     title: 'Access EdgeKit Storage',
@@ -59,6 +61,8 @@ export const en: Translations = {
     submitting: 'Authenticating...',
     invalidPasskey: 'Invalid API Key. Please verify your access key.',
     secureNote: 'Authentication establishes a secure HttpOnly session protected against CSRF.',
+    showPassword: 'Show API key',
+    hidePassword: 'Hide API key',
   },
   overview: {
     title: 'Cluster Overview',

@@ -15,6 +15,7 @@ import {
   RefreshCw,
   HardDrive,
   CheckSquare,
+  AlertCircle,
 } from 'lucide-react';
 import type { StorageObject } from '../../types';
 import { filesColumns, type FilesTableMeta } from './files-columns';
@@ -42,6 +43,8 @@ import { extractFolderFromKey } from '../../lib/utils';
 interface FilesDataTableProps {
   data: StorageObject[];
   isLoading: boolean;
+  error?: Error | null;
+  onRetry?: () => void;
   onRefresh: () => void;
   onOpenUpload: () => void;
   onPreview: (file: StorageObject) => void;
@@ -60,6 +63,8 @@ interface FilesDataTableProps {
 export const FilesDataTable: React.FC<FilesDataTableProps> = ({
   data,
   isLoading,
+  error,
+  onRetry,
   onRefresh,
   onOpenUpload,
   onPreview,
@@ -80,6 +85,12 @@ export const FilesDataTable: React.FC<FilesDataTableProps> = ({
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [folderFilter, setFolderFilter] = useState<string>('all');
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+
+  // Selections must never leak across pages, filters or refreshed data,
+  // otherwise a batch delete can hit rows that are no longer visible.
+  useEffect(() => {
+    setRowSelection({});
+  }, [data, pageIndex, searchPrefix, typeFilter, folderFilter]);
 
   // Sync external searchPrefix if changed outside
   useEffect(() => {
@@ -314,7 +325,28 @@ export const FilesDataTable: React.FC<FilesDataTableProps> = ({
             ))}
           </TableHeader>
           <TableBody>
-            {table.getRowModel().rows.length > 0 ? (
+            {error ? (
+              <TableRow>
+                <TableCell colSpan={filesColumns.length} className="h-48 text-center">
+                  <div className="flex flex-col items-center justify-center gap-2 text-muted-foreground">
+                    <AlertCircle className="size-8 text-destructive/70" />
+                    <p className="text-sm font-medium">{t.common.error}</p>
+                    <p className="text-xs max-w-md break-words">{error.message}</p>
+                    {onRetry && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={onRetry}
+                        className="mt-2 text-xs"
+                      >
+                        <RefreshCw className="size-3.5 mr-1.5" />
+                        {t.common.retry}
+                      </Button>
+                    )}
+                  </div>
+                </TableCell>
+              </TableRow>
+            ) : table.getRowModel().rows.length > 0 ? (
               table.getRowModel().rows.map((row) => (
                 <TableRow
                   key={row.id}

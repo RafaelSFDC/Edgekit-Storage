@@ -2,16 +2,23 @@ import { Hono } from 'hono';
 import type { AppContext } from '../env';
 import { apiKeyAuth } from '../middleware/auth';
 import { apiError, apiSuccess } from '../utils/response';
-import { resolveFileUrl, verifySignedToken, buildSignedUrl } from '../utils/keys';
+import { resolveFileUrl, verifySignedToken, buildSignedUrl, isPrivateStorageKey } from '../utils/keys';
 import { resolveMimeType } from '../utils/mime';
 import { dispatchWebhookEvent } from '../services/webhook-dispatcher';
+import { streamStoredObject } from '../services/object-stream';
 
 export const filesRouter = new Hono<AppContext>();
+
+function normalizeObjectKey(raw: string): string {
+  return raw.replace(/^\/+/, '');
+}
+
+const isPrivateObjectKey = isPrivateStorageKey;
 
 // ==========================================
 // 1. PUBLIC STREAM FALLBACK: GET /f/:key+
 // ==========================================
-filesRouter.get('/f/:key{.*}', async (c) => {
+filesRouter.on(['GET', 'HEAD'], '/f/:key{.*}', async (c) => {
   if (c.env.ENABLE_WORKER_FALLBACK_STREAM === 'false') {
     return apiError(
       c,
@@ -25,78 +32,15 @@ filesRouter.get('/f/:key{.*}', async (c) => {
     return apiError(c, 'File key is required', 400);
   }
 
-  // Prevent accessing files in private/ via public route
-  if (key.startsWith('private/') || key === 'private') {
+  // Prevent accessing files in private/ via the public route (case-insensitive)
+  if (isPrivateObjectKey(key)) {
     return apiError(c, 'Access denied: File is private', 403);
   }
 
-  let object: R2Object | R2ObjectBody | null;
-  try {
-    object = await c.env.BUCKET.get(key, {
-      onlyIf: c.req.raw.headers,
-      range: c.req.raw.headers,
-    });
-  } catch {
-    // If conditional headers fail to parse (e.g. unquoted etag in dev), fetch directly
-    object = await c.env.BUCKET.get(key);
-  }
-
-  if (!object) {
-    return apiError(c, 'File not found', 404);
-  }
-
-  // Handle conditional request (304 Not Modified)
-  if (!('body' in object)) {
-    return new Response(null, {
-      status: 304,
-      headers: {
-        etag: object.httpEtag,
-      },
-    });
-  }
-
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
-  headers.set('etag', object.httpEtag);
-  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-  headers.set('X-Content-Type-Options', 'nosniff');
-
-  // Fallback content-type if missing or generic
-  const resolvedMime = resolveMimeType(key, object.httpMetadata?.contentType);
-  if (!headers.get('content-type') || headers.get('content-type') === 'application/octet-stream') {
-    headers.set('content-type', resolvedMime);
-  }
-
-  // Prevent stored XSS when serving vector images or markup
-  const baseMime = resolvedMime.split(';')[0].trim().toLowerCase();
-  if (baseMime === 'image/svg+xml' || baseMime === 'text/html' || baseMime === 'application/xhtml+xml') {
-    headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-  }
-
-  // Support forced download via ?download=true or custom name ?filename=custom.pdf
-  const isDownload = c.req.query('download') === 'true' || c.req.query('download') === '1';
-  const customFilename = c.req.query('filename');
-  if (isDownload || customFilename) {
-    const rawName = customFilename || object.customMetadata?.originalName || key.split('/').pop() || 'download';
-    // Clean filename of quotes and unsafe characters
-    const safeName = rawName.replace(/["\r\n]/g, '_');
-    const asciiFallback = safeName.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '\\"');
-    headers.set('Content-Disposition', `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(safeName)}`);
-  }
-
-  // Trigger file.downloaded webhook asynchronously via waitUntil
-  dispatchWebhookEvent(c, 'file.downloaded', {
-    key,
-    size: object.size,
-    mimeType: object.httpMetadata?.contentType || 'application/octet-stream',
+  return streamStoredObject(c, {
+    key: normalizeObjectKey(key),
     isPrivate: false,
-    url: resolveFileUrl(key, c.req.url, c.env.PUBLIC_URL, false),
-    isSignedUrl: false,
-    customMetadata: object.customMetadata,
-  });
-
-  return new Response(object.body, {
-    headers,
+    cacheControl: 'public, max-age=31536000, immutable',
   });
 });
 
@@ -104,7 +48,8 @@ filesRouter.get('/f/:key{.*}', async (c) => {
 // 2. PROTECTED STREAM: GET /private/:key+
 // Supports both signed URL tokens (?token=...&expires=...) and API key authentication.
 // ==========================================
-filesRouter.get(
+filesRouter.on(
+  ['GET', 'HEAD'],
   '/private/:key{.*}',
   async (c, next) => {
     const token = c.req.query('token');
@@ -112,16 +57,15 @@ filesRouter.get(
 
     if (token && expires) {
       const key = c.req.param('key') || '';
-      const fullKey = key.startsWith('private/') ? key : `private/${key}`;
+      const fullKey = isPrivateObjectKey(key)
+        ? normalizeObjectKey(key)
+        : `private/${normalizeObjectKey(key)}`;
       const expiresNum = Number(expires);
 
       if (!isNaN(expiresNum)) {
-        const isValid =
-          (await verifySignedToken(fullKey, c.env.API_KEY, token, expiresNum)) ||
-          (await verifySignedToken(key, c.env.API_KEY, token, expiresNum));
-
+        // Verify exactly one canonical form to avoid key-path ambiguity.
+        const isValid = await verifySignedToken(fullKey, c.env.API_KEY, token, expiresNum);
         if (isValid) {
-          // Token is valid and unexpired; allow access without API key
           return next();
         }
       }
@@ -139,76 +83,14 @@ filesRouter.get(
     }
 
     // Auto-prepend private/ if not present
-    const fullKey = key.startsWith('private/') ? key : `private/${key}`;
+    const fullKey = isPrivateObjectKey(key)
+      ? normalizeObjectKey(key)
+      : `private/${normalizeObjectKey(key)}`;
 
-    let object: R2Object | R2ObjectBody | null;
-    try {
-      object = await c.env.BUCKET.get(fullKey, {
-        onlyIf: c.req.raw.headers,
-        range: c.req.raw.headers,
-      });
-    } catch {
-      // If conditional headers fail to parse (e.g. unquoted etag in dev), fetch directly
-      object = await c.env.BUCKET.get(fullKey);
-    }
-
-    if (!object) {
-      return apiError(c, 'Private file not found', 404);
-    }
-
-    if (!('body' in object)) {
-      return new Response(null, {
-        status: 304,
-        headers: {
-          etag: object.httpEtag,
-        },
-      });
-    }
-
-    const headers = new Headers();
-    object.writeHttpMetadata(headers);
-    headers.set('etag', object.httpEtag);
-    headers.set('Cache-Control', 'private, no-cache, no-store');
-    headers.set('X-Content-Type-Options', 'nosniff');
-
-    // Fallback content-type if missing or generic
-    const resolvedMime = resolveMimeType(fullKey, object.httpMetadata?.contentType);
-    if (!headers.get('content-type') || headers.get('content-type') === 'application/octet-stream') {
-      headers.set('content-type', resolvedMime);
-    }
-
-    // Prevent stored XSS when serving vector images or markup
-    const baseMime = resolvedMime.split(';')[0].trim().toLowerCase();
-    if (baseMime === 'image/svg+xml' || baseMime === 'text/html' || baseMime === 'application/xhtml+xml') {
-      headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-    }
-
-    // Support forced download via ?download=true or custom name ?filename=custom.pdf
-    const isDownload = c.req.query('download') === 'true' || c.req.query('download') === '1';
-    const customFilename = c.req.query('filename');
-    if (isDownload || customFilename) {
-      const rawName = customFilename || object.customMetadata?.originalName || key.split('/').pop() || 'download';
-      const safeName = rawName.replace(/["\r\n]/g, '_');
-      const asciiFallback = safeName.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '\\"');
-      headers.set('Content-Disposition', `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(safeName)}`);
-    }
-
-    // Trigger file.downloaded webhook asynchronously via waitUntil
-    const token = c.req.query('token');
-    const expires = c.req.query('expires');
-    dispatchWebhookEvent(c, 'file.downloaded', {
+    return streamStoredObject(c, {
       key: fullKey,
-      size: object.size,
-      mimeType: resolvedMime,
       isPrivate: true,
-      url: resolveFileUrl(fullKey, c.req.url, c.env.PUBLIC_URL, true),
-      isSignedUrl: Boolean(token && expires),
-      expiresAt: expires ? Number(expires) : undefined,
-      customMetadata: object.customMetadata,
-    });
-
-    return new Response(object.body, {
-      headers,
+      cacheControl: 'private, no-cache, no-store',
     });
   }
 );
@@ -235,7 +117,7 @@ filesRouter.get('/api/files', apiKeyAuth(), async (c) => {
     });
 
     const objects = listed.objects.map((obj) => {
-      const isPrivate = obj.key.startsWith('private/');
+      const isPrivate = isPrivateObjectKey(obj.key);
       const mimeType = resolveMimeType(obj.key, obj.httpMetadata?.contentType);
       return {
         key: obj.key,
@@ -270,23 +152,28 @@ filesRouter.get('/api/files/:key{.*}/meta', apiKeyAuth(), async (c) => {
     return apiError(c, 'File key is required', 400);
   }
 
-  const head = await c.env.BUCKET.head(key);
-  if (!head) {
-    return apiError(c, 'File not found', 404);
-  }
+  try {
+    const head = await c.env.BUCKET.head(key);
+    if (!head) {
+      return apiError(c, 'File not found', 404);
+    }
 
-  const isPrivate = key.startsWith('private/');
-  const mimeType = resolveMimeType(head.key, head.httpMetadata?.contentType);
-  return apiSuccess(c, {
-    key: head.key,
-    size: head.size,
-    uploadedAt: head.uploaded.toISOString(),
-    mimeType,
-    url: resolveFileUrl(head.key, c.req.url, c.env.PUBLIC_URL, isPrivate),
-    etag: head.httpEtag,
-    customMetadata: head.customMetadata,
-    isPrivate,
-  });
+    const isPrivate = isPrivateObjectKey(head.key);
+    const mimeType = resolveMimeType(head.key, head.httpMetadata?.contentType);
+    return apiSuccess(c, {
+      key: head.key,
+      size: head.size,
+      uploadedAt: head.uploaded.toISOString(),
+      mimeType,
+      url: resolveFileUrl(head.key, c.req.url, c.env.PUBLIC_URL, isPrivate),
+      etag: head.httpEtag,
+      customMetadata: head.customMetadata,
+      isPrivate,
+    });
+  } catch (err) {
+    console.error('[Metadata Error]:', err);
+    return apiError(c, 'Failed to read file metadata', 500);
+  }
 });
 
 // ==========================================
@@ -299,6 +186,11 @@ filesRouter.delete('/api/files/:key{.*}', apiKeyAuth(), async (c) => {
   }
 
   try {
+    const head = await c.env.BUCKET.head(key);
+    if (!head) {
+      return apiError(c, 'File not found', 404);
+    }
+
     await c.env.BUCKET.delete(key);
     dispatchWebhookEvent(c, 'file.deleted', { key });
     return apiSuccess(c, {
@@ -378,7 +270,7 @@ filesRouter.post('/api/signed-url', apiKeyAuth(), async (c) => {
 
   const duration = Math.max(10, Math.min(Number(expiresInSeconds) || 3600, 604800)); // between 10s and 7 days
   const cleanKey = key.trim().replace(/^\/+/, '');
-  const fullKey = cleanKey.startsWith('private/') ? cleanKey : `private/${cleanKey}`;
+  const fullKey = isPrivateObjectKey(cleanKey) ? cleanKey : `private/${cleanKey}`;
 
   try {
     const signedData = await buildSignedUrl(fullKey, c.env.API_KEY, c.req.url, duration);

@@ -121,6 +121,7 @@ export const TopHeader: React.FC = () => {
                 <Button
                   variant="ghost"
                   size="icon"
+                  aria-label={t.navbar.userMenu}
                   className="size-8 rounded-full border border-border"
                 />
               }
@@ -167,7 +168,9 @@ export const TopHeader: React.FC = () => {
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 variant="destructive"
-                onClick={() => logout()}
+                onClick={() => {
+                  void logout().catch(() => {});
+                }}
               >
                 <LogOut className="size-4" />
                 <span>{t.navbar.signOut}</span>

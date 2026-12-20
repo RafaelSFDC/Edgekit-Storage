@@ -7,6 +7,8 @@ import { toast } from 'sonner';
 export interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
+  authError: boolean;
+  retryAuth: () => void;
   isLoggingIn: boolean;
   isLoggingOut: boolean;
   error: string | null;
@@ -20,11 +22,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const queryClient = useQueryClient();
 
   // 1. Verificação contínua e inicial de sessão via Cookie HttpOnly
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: queryKeys.auth.me(),
     queryFn: fetchAuthMe,
     staleTime: 60_000,
     retry: false,
+    refetchOnWindowFocus: true,
   });
 
   const isAuthenticated = Boolean(data?.authenticated);
@@ -79,6 +82,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const value: AuthContextType = {
     isAuthenticated,
     isLoading,
+    authError: isError,
+    retryAuth: () => {
+      void refetch();
+    },
     isLoggingIn: loginMutation.isPending,
     isLoggingOut: logoutMutation.isPending,
     error,

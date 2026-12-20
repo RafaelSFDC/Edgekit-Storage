@@ -29,33 +29,35 @@ export class ApiError extends Error {
  * Safely parses response with text fallback on non-JSON content
  */
 async function parseResponse<T = any>(res: Response, defaultError: string): Promise<T> {
+  // Read the body exactly once: res.json() consumes it, so a later res.text()
+  // fallback would always be empty.
+  let raw = '';
   let json: any = null;
 
-  if (typeof res.json === 'function') {
+  if (typeof res.text === 'function') {
+    raw = await res.text().catch(() => '');
+    if (raw) {
+      try {
+        json = JSON.parse(raw);
+      } catch {
+        json = null;
+      }
+    }
+  } else if (typeof res.json === 'function') {
     try {
       json = await res.json();
     } catch {
-      if (typeof res.text === 'function') {
-        const text = await res.text().catch(() => '');
-        throw new ApiError(text || defaultError, res.status);
-      }
-      throw new ApiError(defaultError, res.status);
+      json = null;
     }
-  } else if (typeof res.text === 'function') {
-    const text = await res.text().catch(() => '');
-    if (!res.ok) {
-      throw new ApiError(text || defaultError, res.status);
-    }
-    return text as unknown as T;
   }
 
   if (!res.ok || (json && json.success === false)) {
-    const msg = json?.error?.message || defaultError;
+    const msg = json?.error?.message || raw || defaultError;
     const code = json?.error?.code;
     throw new ApiError(msg, res.status, code);
   }
 
-  return json as T;
+  return (json ?? (raw as unknown)) as T;
 }
 
 const API_BASE = (
@@ -68,14 +70,21 @@ export async function fetchAuthMe(): Promise<{ authenticated: boolean }> {
   const res = await fetch(`${API_BASE}/api/auth/me`, {
     credentials: 'include',
   });
-  if (!res.ok) {
+
+  // Only a definitive auth rejection means "logged out". A 5xx or a broken
+  // response must surface as an error instead of silently redirecting to login.
+  if (res.status === 401 || res.status === 403) {
     return { authenticated: false };
   }
+  if (!res.ok) {
+    throw new ApiError(`Authentication check failed (HTTP ${res.status})`, res.status);
+  }
+
   try {
     const json = await res.json();
     return { authenticated: Boolean(json.data?.authenticated) };
   } catch {
-    return { authenticated: false };
+    throw new ApiError('Authentication check returned an invalid response', res.status);
   }
 }
 
@@ -91,10 +100,13 @@ export async function loginAuth(apiKey: string): Promise<{ authenticated: boolea
 }
 
 export async function logoutAuth(): Promise<void> {
-  await fetch(`${API_BASE}/api/auth/logout`, {
+  const res = await fetch(`${API_BASE}/api/auth/logout`, {
     method: 'POST',
     credentials: 'include',
   });
+  if (!res.ok) {
+    throw new ApiError(`Logout failed (HTTP ${res.status})`, res.status);
+  }
 }
 
 export async function fetchFiles(params?: {

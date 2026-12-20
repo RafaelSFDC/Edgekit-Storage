@@ -3,12 +3,14 @@ import type { AppContext } from '../env';
 import { apiKeyAuth } from '../middleware/auth';
 import { apiError, apiSuccess } from '../utils/response';
 import { isMimeAllowed, resolveMimeType, getExtensionFromFilename } from '../utils/mime';
+import { getMaxFileSizeBytes } from '../utils/config';
 import {
   generateStorageKey,
   resolveFileUrl,
   buildPresignedUploadUrl,
   verifySignedUploadToken,
   sanitizeSegment,
+  isPrivateStorageKey,
 } from '../utils/keys';
 import { dispatchWebhookEvent } from '../services/webhook-dispatcher';
 
@@ -49,9 +51,9 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
     return apiError(c, 'Uploaded file is empty (0 bytes)', 400);
   }
 
-  // Calculate size limits
-  const maxMb = Number(c.env.MAX_FILE_SIZE_MB || '25');
-  const maxBytes = maxMb * 1024 * 1024;
+  // Calculate size limits (invalid env values fall back to the default)
+  const maxBytes = getMaxFileSizeBytes(c.env);
+  const maxMb = maxBytes / (1024 * 1024);
   if (file.size > maxBytes) {
     return apiError(
       c,
@@ -121,9 +123,14 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
     isPrivate,
   });
 
+  // Privacy is derived from the final key, never from the client flag alone.
+  const effectiveIsPrivate = isPrivateStorageKey(key);
+  const writtenKeys: string[] = [];
+
   try {
-    // Save original to Cloudflare R2
-    await c.env.BUCKET.put(key, file.stream(), {
+    // Save original to Cloudflare R2 (custom keys must not overwrite silently)
+    const putResult = await c.env.BUCKET.put(key, file.stream(), {
+      onlyIf: customName ? { etagDoesNotMatch: '*' } : undefined,
       httpMetadata: {
         contentType: mimeType,
       },
@@ -133,8 +140,12 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
         uploadedVia: 'direct',
       },
     });
+    if (!putResult) {
+      return apiError(c, 'A file already exists at this key', 409);
+    }
+    writtenKeys.push(key);
 
-    const fileUrl = resolveFileUrl(key, c.req.url, c.env.PUBLIC_URL, isPrivate);
+    const fileUrl = resolveFileUrl(key, c.req.url, c.env.PUBLIC_URL, effectiveIsPrivate);
 
     // Save pre-resized variants if provided
     const lastDot = key.lastIndexOf('.');
@@ -151,7 +162,8 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
         (lastDot !== -1 ? key.slice(lastDot + 1) : '');
       const variantKey = `${baseKey}_${variant.name}${variantExt ? `.${variantExt}` : ''}`;
 
-      await c.env.BUCKET.put(variantKey, variant.file.stream(), {
+      const variantResult = await c.env.BUCKET.put(variantKey, variant.file.stream(), {
+        onlyIf: { etagDoesNotMatch: '*' },
         httpMetadata: {
           contentType: variantMime,
         },
@@ -164,7 +176,12 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
         },
       });
 
-      const variantUrl = resolveFileUrl(variantKey, c.req.url, c.env.PUBLIC_URL, isPrivate);
+      if (!variantResult) {
+        throw new Error(`A variant file already exists at key '${variantKey}'`);
+      }
+      writtenKeys.push(variantKey);
+
+      const variantUrl = resolveFileUrl(variantKey, c.req.url, c.env.PUBLIC_URL, effectiveIsPrivate);
       variantsData[variant.name] = {
         key: variantKey,
         url: variantUrl,
@@ -180,7 +197,7 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
       size: file.size,
       mimeType,
       originalName: file.name,
-      isPrivate,
+      isPrivate: effectiveIsPrivate,
       uploadedAt: new Date().toISOString(),
       uploadedVia: 'direct',
       variants: Object.keys(variantsData).length > 0 ? variantsData : undefined,
@@ -194,20 +211,23 @@ uploadRouter.post('/', apiKeyAuth(), async (c) => {
         size: file.size,
         mimeType,
         originalName: file.name,
-        isPrivate,
+        isPrivate: effectiveIsPrivate,
         uploadedAt: new Date().toISOString(),
         ...(Object.keys(variantsData).length > 0 ? { variants: variantsData } : {}),
       },
       201
     );
   } catch (err) {
+    // Roll back every object written by this request so no orphans remain.
+    for (const writtenKey of writtenKeys) {
+      await c.env.BUCKET.delete(writtenKey).catch(() => {});
+    }
+    const message = err instanceof Error ? err.message : String(err);
     console.error(`[Upload Error] Failed storing key ${key}:`, err);
-    return apiError(
-      c,
-      'Failed storing file in R2 storage',
-      500,
-      err instanceof Error ? err.message : String(err)
-    );
+    if (message.includes('already exists')) {
+      return apiError(c, message, 409);
+    }
+    return apiError(c, 'Failed storing file in R2 storage', 500, message);
   }
 });
 
@@ -265,8 +285,7 @@ uploadRouter.post('/presigned', apiKeyAuth(), async (c) => {
   }
 
   const duration = Math.max(10, Math.min(Number(expiresInSeconds) || 600, 86400)); // 10s to 24h
-  const maxMb = Number(c.env.MAX_FILE_SIZE_MB || '25');
-  const maxBytes = maxMb * 1024 * 1024;
+  const maxBytes = getMaxFileSizeBytes(c.env);
 
   const cleanFolder = typeof folder === 'string' && folder.trim() ? sanitizeSegment(folder.trim()) : undefined;
   const cleanCustomName = typeof customName === 'string' && customName.trim() ? sanitizeSegment(customName.trim()) : undefined;
@@ -286,7 +305,8 @@ uploadRouter.post('/presigned', apiKeyAuth(), async (c) => {
     expiresInSeconds: duration,
   });
 
-  const publicOrPrivateUrl = resolveFileUrl(key, c.req.url, c.env.PUBLIC_URL, isPrivate);
+  const effectiveIsPrivate = isPrivateStorageKey(key);
+  const publicOrPrivateUrl = resolveFileUrl(key, c.req.url, c.env.PUBLIC_URL, effectiveIsPrivate);
 
   // Generate presigned upload URLs for requested variants if provided
   const lastDot = key.lastIndexOf('.');
@@ -333,7 +353,7 @@ uploadRouter.post('/presigned', apiKeyAuth(), async (c) => {
         uploadUrl: presignedV.uploadUrl,
         method: 'PUT',
         key: vKey,
-        url: resolveFileUrl(vKey, c.req.url, c.env.PUBLIC_URL, isPrivate),
+        url: resolveFileUrl(vKey, c.req.url, c.env.PUBLIC_URL, effectiveIsPrivate),
         mimeType: vMime,
       };
     }
@@ -350,7 +370,7 @@ uploadRouter.post('/presigned', apiKeyAuth(), async (c) => {
       expiresInSeconds: duration,
       mimeType,
       maxSizeBytes: maxBytes,
-      isPrivate: Boolean(isPrivate),
+      isPrivate: effectiveIsPrivate,
       ...(Object.keys(variantsPresigned).length > 0 ? { variants: variantsPresigned } : {}),
     },
     201
@@ -386,8 +406,8 @@ uploadRouter.put('/presigned/:key{.*}', async (c) => {
 
   // Check payload size if Content-Length is provided
   const contentLengthHeader = c.req.header('content-length');
-  const maxMb = Number(c.env.MAX_FILE_SIZE_MB || '25');
-  const maxBytes = maxMb * 1024 * 1024;
+  const maxBytes = getMaxFileSizeBytes(c.env);
+  const maxMb = maxBytes / (1024 * 1024);
 
   if (contentLengthHeader) {
     const parsedLength = Number(contentLengthHeader);
@@ -436,8 +456,12 @@ uploadRouter.put('/presigned/:key{.*}', async (c) => {
 
   const uploadStream = c.req.raw.body.pipeThrough(countStream);
 
+  let wroteObject = false;
+
   try {
     const putResult = await c.env.BUCKET.put(key, uploadStream, {
+      // A presigned URL is reusable until it expires; never let it overwrite.
+      onlyIf: { etagDoesNotMatch: '*' },
       httpMetadata: {
         contentType: resolvedMime,
       },
@@ -448,12 +472,17 @@ uploadRouter.put('/presigned/:key{.*}', async (c) => {
       },
     });
 
+    if (!putResult) {
+      return apiError(c, 'A file already exists at this key', 409);
+    }
+    wroteObject = true;
+
     if (totalBytes === 0) {
       await c.env.BUCKET.delete(key);
       return apiError(c, 'Request body is empty (0 bytes received)', 400);
     }
 
-    const isPrivate = key.startsWith('private/');
+    const isPrivate = isPrivateStorageKey(key);
     const fileUrl = resolveFileUrl(key, c.req.url, c.env.PUBLIC_URL, isPrivate);
     const size = putResult?.size || totalBytes;
 
@@ -483,7 +512,11 @@ uploadRouter.put('/presigned/:key{.*}', async (c) => {
     );
   } catch (err: any) {
     if (exceededLimit || err?.message?.includes('EXCEEDED_MAX_BYTES')) {
-      await c.env.BUCKET.delete(key).catch(() => {});
+      // R2 puts are atomic: a stream that errors leaves no object behind.
+      // Only clean up if the put actually completed.
+      if (wroteObject) {
+        await c.env.BUCKET.delete(key).catch(() => {});
+      }
       return apiError(
         c,
         `File size (${(totalBytes / (1024 * 1024)).toFixed(2)} MB) exceeds maximum allowed limit of ${maxMb} MB`,

@@ -147,6 +147,8 @@ export const LoginPage: React.FC = () => {
                     type="button"
                     variant="ghost"
                     size="icon-xs"
+                    aria-label={showPassword ? t.login.hidePassword : t.login.showPassword}
+                    aria-pressed={showPassword}
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                     disabled={isLoggingIn}

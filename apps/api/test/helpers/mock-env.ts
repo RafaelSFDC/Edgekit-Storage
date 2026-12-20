@@ -18,10 +18,20 @@ export function createMockR2Bucket() {
       key: string,
       value: any,
       options?: {
+        onlyIf?: { etagDoesNotMatch?: string; etagMatches?: string } | Headers;
         httpMetadata?: { contentType?: string };
         customMetadata?: Record<string, string>;
       }
     ) {
+      // Honor conditional writes like real R2 (returns null on precondition failure)
+      if (options?.onlyIf && !(options.onlyIf instanceof Headers)) {
+        const existing = store.get(key);
+        if (options.onlyIf.etagDoesNotMatch === '*' && existing) return null;
+        if (options.onlyIf.etagMatches && (!existing || existing.httpEtag !== options.onlyIf.etagMatches)) {
+          return null;
+        }
+      }
+
       let bytes: Uint8Array;
       if (value instanceof Uint8Array) {
         bytes = value;
@@ -69,7 +79,13 @@ export function createMockR2Bucket() {
       };
     },
 
-    async get(key: string, options?: { onlyIf?: Headers; range?: Headers }) {
+    async get(
+      key: string,
+      options?: {
+        onlyIf?: Headers;
+        range?: Headers | { offset?: number; length?: number; suffix?: number };
+      }
+    ) {
       const item = store.get(key);
       if (!item) return null;
 
@@ -93,10 +109,26 @@ export function createMockR2Bucket() {
         }
       }
 
+      // Apply a range request like real R2
+      let data = item.data;
+      let servedRange: { offset: number; length: number } | undefined;
+      const range = options?.range;
+      if (range && !(range instanceof Headers)) {
+        const offset =
+          range.offset !== undefined
+            ? range.offset
+            : Math.max(0, item.data.length - (range.suffix ?? 0));
+        const requestedLength =
+          range.length !== undefined ? range.length : item.data.length - offset;
+        const length = Math.max(0, Math.min(requestedLength, item.data.length - offset));
+        data = item.data.slice(offset, offset + length);
+        servedRange = { offset, length };
+      }
+
       // ReadableStream for body
       const stream = new ReadableStream({
         start(controller) {
-          controller.enqueue(item.data);
+          controller.enqueue(data);
           controller.close();
         },
       });
@@ -104,11 +136,15 @@ export function createMockR2Bucket() {
       return {
         key: item.key,
         size: item.data.length,
+        range: servedRange,
         httpEtag: item.httpEtag,
         uploaded: item.uploaded,
         httpMetadata: item.httpMetadata,
         customMetadata: item.customMetadata,
         body: stream,
+        bytes: async () => data,
+        text: async () => new TextDecoder().decode(data),
+        arrayBuffer: async () => data.slice().buffer,
         writeHttpMetadata: (h: Headers) => {
           if (item.httpMetadata?.contentType) {
             h.set('content-type', item.httpMetadata.contentType);
@@ -127,6 +163,11 @@ export function createMockR2Bucket() {
         uploaded: item.uploaded,
         httpMetadata: item.httpMetadata,
         customMetadata: item.customMetadata,
+        writeHttpMetadata: (h: Headers) => {
+          if (item.httpMetadata?.contentType) {
+            h.set('content-type', item.httpMetadata.contentType);
+          }
+        },
       };
     },
 

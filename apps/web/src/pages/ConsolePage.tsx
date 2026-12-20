@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { PageLayout } from '../components/layout/PageLayout';
 import { PageHeader } from '@/components/ui/page-header';
 import { FilesDataTable } from '../components/console/FilesDataTable';
@@ -16,19 +16,26 @@ export const ConsolePage: React.FC = () => {
   const [pageIndex, setPageIndex] = useState(0);
   const [cursorHistory, setCursorHistory] = useState<(string | null)[]>([null]);
 
-  const handleSearchPrefixChange = (prefix: string) => {
+  const handleSearchPrefixChange = useCallback((prefix: string) => {
     setSearchPrefix(prefix);
     setPageIndex(0);
     setCursorHistory([null]);
-  };
+  }, []);
 
   const currentCursor = cursorHistory[pageIndex] || null;
 
-  const { data, isLoading, refetch } = useFilesQuery({
+  const { data, isLoading, error, refetch } = useFilesQuery({
     limit: 50,
     cursor: currentCursor,
     prefix: searchPrefix.trim() || undefined,
   });
+
+  // If the current page became empty (e.g. after deletes), walk back.
+  useEffect(() => {
+    if (!isLoading && !error && data && data.objects.length === 0 && pageIndex > 0) {
+      setPageIndex((p) => Math.max(0, p - 1));
+    }
+  }, [isLoading, error, data, pageIndex]);
 
   const deleteMutation = useDeleteFileMutation();
   const batchDeleteMutation = useBatchDeleteMutation();
@@ -82,7 +89,9 @@ export const ConsolePage: React.FC = () => {
 
       <FilesDataTable
         data={objects}
-        isLoading={isLoading || deleteMutation.isPending || batchDeleteMutation.isPending}
+        isLoading={isLoading}
+        error={error instanceof Error ? error : error ? new Error(String(error)) : null}
+        onRetry={() => refetch()}
         searchPrefix={searchPrefix}
         onSearchPrefixChange={handleSearchPrefixChange}
         onRefresh={() => refetch()}

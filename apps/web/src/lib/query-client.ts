@@ -1,5 +1,6 @@
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryCache, MutationCache } from '@tanstack/react-query';
 import { ApiError } from '../services/api';
+import { queryKeys } from '../hooks/api/query-keys';
 
 /**
  * React Query client configuration
@@ -9,9 +10,22 @@ import { ApiError } from '../services/api';
 
 let _queryClient: QueryClient | null = null;
 
+/**
+ * A 401 from any query or mutation means the session is gone.
+ * Flip the auth cache so the route guard redirects to /login instead of
+ * leaving the user on a protected page with failing requests.
+ */
+function handleAuthRejection(error: unknown) {
+  if (error instanceof ApiError && error.status === 401) {
+    queryClient.setQueryData(queryKeys.auth.me(), { authenticated: false });
+  }
+}
+
 export function getQueryClient(): QueryClient {
   if (!_queryClient) {
     _queryClient = new QueryClient({
+      queryCache: new QueryCache({ onError: handleAuthRejection }),
+      mutationCache: new MutationCache({ onError: handleAuthRejection }),
       defaultOptions: {
         queries: {
           staleTime: 30 * 1000,

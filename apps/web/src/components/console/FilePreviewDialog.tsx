@@ -23,7 +23,7 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import type { StorageObject } from '../../types';
 import { generateSignedUrl } from '../../services/api';
-import { formatBytes, formatDate, copyToClipboard } from '../../lib/utils';
+import { formatBytes, formatDate, copyToClipboard, toSafeUrl } from '../../lib/utils';
 import { useI18n } from '../../i18n/context';
 import { toast } from 'sonner';
 
@@ -73,7 +73,8 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
 
   if (!file) return null;
 
-  const activeUrl = (file.isPrivate && signedUrl) ? signedUrl : file.url;
+  // Never put an unvalidated server string into href/src.
+  const activeUrl = toSafeUrl(file.isPrivate && signedUrl ? signedUrl : file.url);
 
   const isImage = file.mimeType.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|svg|avif)$/i.test(file.key);
   const isVideo = file.mimeType.startsWith('video/') || /\.(mp4|webm|ogg|mov)$/i.test(file.key);
@@ -81,6 +82,10 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
   const isPdf = file.mimeType.includes('pdf') || /\.pdf$/i.test(file.key);
 
   const handleCopyUrl = async () => {
+    if (!activeUrl) {
+      toast.error(t.common.error);
+      return;
+    }
     const success = await copyToClipboard(activeUrl);
     if (success) {
       toast.success(t.common.copied);
@@ -123,19 +128,19 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
                 <Loader2 className="size-6 animate-spin text-primary" />
                 <span className="text-xs font-mono">{t.common.loading}</span>
               </div>
-            ) : isImage ? (
+            ) : isImage && activeUrl ? (
               <img
                 src={activeUrl}
                 alt={file.key}
                 className="max-h-full max-w-full object-contain"
               />
-            ) : isVideo ? (
+            ) : isVideo && activeUrl ? (
               <video
                 src={activeUrl}
                 controls
                 className="max-h-full max-w-full"
               />
-            ) : isAudio ? (
+            ) : isAudio && activeUrl ? (
               <audio
                 src={activeUrl}
                 controls
@@ -158,7 +163,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
             <Input
               type="text"
               readOnly
-              value={activeUrl}
+              value={activeUrl ?? ''}
               className="font-mono text-xs select-all bg-muted/30"
             />
             <Button
@@ -190,15 +195,17 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
           </div>
 
           <div className="flex items-center gap-2 justify-end">
-            <Button
-              variant="outline"
-              render={
-                <a href={activeUrl} target="_blank" rel="noopener noreferrer">
-                  <ExternalLink className="size-3.5" />
-                  <span>{t.previewModal.open}</span>
-                </a>
-              }
-            />
+            {activeUrl && (
+              <Button
+                variant="outline"
+                render={
+                  <a href={activeUrl} target="_blank" rel="noopener noreferrer">
+                    <ExternalLink className="size-3.5" />
+                    <span>{t.previewModal.open}</span>
+                  </a>
+                }
+              />
+            )}
             <Button
               onClick={() => onOpenChange(false)}
             >

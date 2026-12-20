@@ -26,16 +26,21 @@ app.use(
         return allowedOrigins.includes(origin) ? origin : null;
       }
 
-      // If ALLOWED_ORIGINS is not configured, safely allow only same-origin or localhost
+      // If ALLOWED_ORIGINS is not configured, safely allow only same-origin,
+      // or localhost origins when the API itself is running on localhost.
       try {
         const originUrl = new URL(origin);
         const requestUrl = new URL(c.req.url);
-        if (
-          originUrl.host === requestUrl.host ||
+        const requestIsLocal =
+          requestUrl.hostname === 'localhost' ||
+          requestUrl.hostname === '127.0.0.1' ||
+          requestUrl.hostname === '[::1]';
+        const originIsLocal =
           originUrl.hostname === 'localhost' ||
           originUrl.hostname === '127.0.0.1' ||
-          originUrl.hostname === '[::1]'
-        ) {
+          originUrl.hostname === '[::1]';
+
+        if (originUrl.host === requestUrl.host || (requestIsLocal && originIsLocal)) {
           return origin;
         }
       } catch {
@@ -57,6 +62,8 @@ app.route('/api/auth', authRouter);
 app.route('/api/webhooks', webhooksRouter);
 app.route('/api/stats', statsRouter);
 app.route('/api/upload', uploadRouter);
+// Documented legacy paths (/upload, /upload/presigned) kept as aliases.
+app.route('/upload', uploadRouter);
 app.route('/', healthRouter);
 app.route('/', filesRouter);
 
@@ -73,32 +80,33 @@ app.get('/', async (c) => {
 
 // Fallback to static assets (SPA Dashboard) or 404
 app.notFound(async (c) => {
+  const path = c.req.path;
+
+  // Reserve API prefixes first: with the SPA asset handler these paths would
+  // otherwise return index.html with status 200 instead of a JSON 404.
+  const isReservedPath = ['/api', '/upload', '/f', '/private', '/health'].some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`)
+  );
+
+  if (isReservedPath) {
+    return apiError(c, `Route not found: ${c.req.method} ${path}`, 404);
+  }
+
   if (c.env.ASSETS) {
     const assetResponse = await c.env.ASSETS.fetch(c.req.raw);
     if (assetResponse.status !== 404) {
       return assetResponse;
     }
-  }
 
-  // If path starts with /api, /upload, /f, or /private, return structured JSON 404
-  if (
-    c.req.path.startsWith('/api') ||
-    c.req.path.startsWith('/upload') ||
-    c.req.path.startsWith('/f') ||
-    c.req.path.startsWith('/private') ||
-    c.req.path.startsWith('/health')
-  ) {
-    return apiError(c, `Route not found: ${c.req.method} ${c.req.path}`, 404);
-  }
-
-  // SPA fallback for frontend client-side routing
-  if (c.env.ASSETS) {
+    // SPA fallback for frontend client-side routing (GET only, never with a body)
     const url = new URL(c.req.url);
     url.pathname = '/';
-    return c.env.ASSETS.fetch(new Request(url.toString(), c.req.raw));
+    return c.env.ASSETS.fetch(
+      new Request(url.toString(), { method: 'GET', headers: c.req.raw.headers })
+    );
   }
 
-  return apiError(c, `Route not found: ${c.req.method} ${c.req.path}`, 404);
+  return apiError(c, `Route not found: ${c.req.method} ${path}`, 404);
 });
 
 // Global Error Handler

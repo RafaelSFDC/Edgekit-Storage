@@ -31,6 +31,7 @@
     {
       "binding": "DB",
       "database_name": "edgekit-storage-db",
+      // Replace with the UUID printed by: pnpm wrangler d1 create edgekit-storage-db
       "database_id": "edgekit-storage-db"
     }
   ],

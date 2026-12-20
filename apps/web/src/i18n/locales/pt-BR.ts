@@ -20,6 +20,7 @@ export const ptBR: Translations = {
     save: 'Salvar',
     download: 'Baixar',
     preview: 'Visualizar',
+    retry: 'Tentar novamente',
   },
   breadcrumbs: {
     home: 'Início',
@@ -49,6 +50,7 @@ export const ptBR: Translations = {
     signOut: 'Finalizar sessão',
     language: 'Idioma',
     appearance: 'Aparência',
+    userMenu: 'Menu do usuário',
   },
   login: {
     title: 'Acessar EdgeKit Storage',
@@ -59,6 +61,8 @@ export const ptBR: Translations = {
     submitting: 'Autenticando...',
     invalidPasskey: 'API Key inválida. Verifique sua chave de acesso.',
     secureNote: 'A autenticação estabelece uma sessão segura HttpOnly protegida contra CSRF.',
+    showPassword: 'Mostrar chave de API',
+    hidePassword: 'Ocultar chave de API',
   },
   overview: {
     title: 'Visão Geral do Cluster',
