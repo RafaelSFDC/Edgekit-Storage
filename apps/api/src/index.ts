@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import type { AppContext } from './env';
+import type { AppContext, Bindings, WebhookQueueMessage } from './env';
 import { healthRouter } from './routes/health';
 import { authRouter } from './routes/auth';
 import { uploadRouter } from './routes/upload';
@@ -11,6 +11,7 @@ import { metadataRouter } from './routes/metadata';
 import { apiError } from './utils/response';
 import { pruneOldWebhookDeliveries } from './services/webhook-dispatcher';
 import { pruneExpiredAuthData } from './services/sessions';
+import { processWebhookQueue } from './services/webhook-queue';
 
 const app = new Hono<AppContext>();
 
@@ -135,6 +136,11 @@ const scheduledHandler = async (event: any, env: any) => {
   }
 };
 
-Object.assign(app, { scheduled: scheduledHandler });
+// Queue Consumer Handler (asynchronous webhook delivery with retries/DLQ)
+const queueHandler = async (batch: MessageBatch<WebhookQueueMessage>, env: Bindings) => {
+  await processWebhookQueue(batch, env);
+};
+
+Object.assign(app, { scheduled: scheduledHandler, queue: queueHandler });
 
 export default app;

@@ -435,6 +435,9 @@ EdgeKit Storage features an enterprise-grade Webhook dispatch engine backed by *
 - `file.deleted`: Dispatched when individual or batch files are removed.
 - `ping`: Connectivity test ping.
 
+#### Reliable Delivery (optional)
+With a Cloudflare Queues binding (`WEBHOOK_QUEUE`), deliveries are enqueued and processed asynchronously with exponential-backoff retries and a dead-letter queue. Configure it in `apps/api/wrangler.jsonc`.
+
 #### HMAC-SHA256 Signature Verification:
 Outgoing requests include the `X-Edgekit-Signature` header formatted as `t=timestamp,v1=signatureHex` to protect against forgery and replay attacks.
 
@@ -549,6 +552,8 @@ curl -X POST "https://storage.yourdomain.com/upload" \
 | `MAX_FILE_SIZE_MB` | String | `25` | Maximum allowed file upload size in MB |
 | `ENABLE_WORKER_FALLBACK_STREAM` | String | `true` | If `true`, serves `/f/:key` when no custom public domain is configured |
 | `ALLOWED_ORIGINS` | String | `""` | Comma-separated allowed CORS origins (e.g. `http://localhost:3000,https://app.com`). If empty, only same-origin requests and localhost origins (when the API itself runs on localhost) are allowed |
+
+Bindings (not vars): `BUCKET` (R2), `DB` (D1), `ASSETS` (dashboard) and the optional `WEBHOOK_QUEUE` (Cloudflare Queues).
 
 ---
 

@@ -431,6 +431,9 @@ O EdgeKit Storage conta com um motor completo de Webhooks alimentado pelo **Clou
 - `file.deleted`: Disparado quando arquivos individuais ou em lote são excluídos.
 - `ping`: Ping de teste de conectividade.
 
+#### Entrega Confiável (opcional)
+Com o binding de Cloudflare Queues (`WEBHOOK_QUEUE`), as entregas são enfileiradas e processadas de forma assíncrona com retries de backoff exponencial e dead-letter queue. Configure em `apps/api/wrangler.jsonc`.
+
 #### Validação de Assinatura HMAC-SHA256:
 As requisições enviadas incluem o cabeçalho `X-Edgekit-Signature` no formato `t=timestamp,v1=assinaturaHex` contra falsificações e ataques de repetição (*replay attacks*).
 
@@ -544,7 +547,9 @@ curl -X POST "https://storage.seudominio.com/upload" \
 | `ALLOWED_MIME_TYPES` | String | `image/*,application/pdf` | Tipos permitidos separados por vírgula (`*` para todos) |
 | `MAX_FILE_SIZE_MB` | String | `25` | Tamanho máximo permitido de upload em MB |
 | `ENABLE_WORKER_FALLBACK_STREAM` | String | `true` | Se `true`, permite que `/f/:key` sirva arquivos caso não haja Custom Domain |
-| `ALLOWED_ORIGINS` | String | `""` | Domínios permitidos no CORS (ex: `http://localhost:3000,https://app.com`). Vazio permite requisições diretas |
+| `ALLOWED_ORIGINS` | String | `""` | Domínios permitidos no CORS (ex: `http://localhost:3000,https://app.com`). Se vazio, só permite mesma origem e origens localhost (quando a própria API roda em localhost) |
+
+Bindings (não são vars): `BUCKET` (R2), `DB` (D1), `ASSETS` (dashboard) e o opcional `WEBHOOK_QUEUE` (Cloudflare Queues).
 
 ---
 

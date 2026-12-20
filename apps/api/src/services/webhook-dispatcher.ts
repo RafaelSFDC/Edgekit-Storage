@@ -1,5 +1,5 @@
 import type { Context } from 'hono';
-import type { AppContext } from '../env';
+import type { AppContext, WebhookQueueMessage } from '../env';
 import { timingSafeEqualStr } from '../utils/keys';
 
 export interface WebhookRecord {
@@ -356,6 +356,8 @@ export async function deliverWebhook({
         'Content-Type': 'application/json',
         'User-Agent': 'EdgeKit-Storage-Webhook/1.0',
         'X-Edgekit-Event': eventType,
+        // Stable across retries so receivers can de-duplicate at-least-once delivery.
+        'X-Edgekit-Event-Id': eventId,
         'X-Edgekit-Delivery': deliveryId,
         'X-Edgekit-Timestamp': String(timestamp),
         'X-Edgekit-Signature': signatureHeader,
@@ -498,6 +500,29 @@ export function dispatchWebhookEvent<T extends Record<string, any>>(
 
       if (matchingWebhooks.length === 0) {
         return;
+      }
+
+      // With a Queue binding, deliveries happen asynchronously with retries
+      // and a dead-letter queue instead of inside this request's waitUntil.
+      const queue = c.env.WEBHOOK_QUEUE;
+      if (queue) {
+        try {
+          const messages: { body: WebhookQueueMessage }[] = matchingWebhooks.map((webhook) => ({
+            body: {
+              webhookId: webhook.id,
+              eventId,
+              eventType,
+              payloadData: enrichedData,
+            },
+          }));
+          for (let i = 0; i < messages.length; i += 100) {
+            await queue.sendBatch(messages.slice(i, i + 100));
+          }
+          return;
+        } catch (err) {
+          // Never lose the event because the queue is unavailable: deliver inline.
+          console.warn('[Webhook] Queue send failed, falling back to inline delivery:', err);
+        }
       }
 
       await Promise.allSettled(

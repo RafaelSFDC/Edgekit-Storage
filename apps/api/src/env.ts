@@ -1,3 +1,11 @@
+/** Message body for asynchronous webhook delivery through Cloudflare Queues. */
+export interface WebhookQueueMessage {
+  webhookId: string;
+  eventId: string;
+  eventType: string;
+  payloadData: Record<string, unknown>;
+}
+
 export interface Bindings {
   /**
    * Cloudflare R2 Bucket binding
@@ -42,6 +50,12 @@ export interface Bindings {
    * Static assets fetcher for serving the React Dashboard
    */
   ASSETS?: Fetcher;
+
+  /**
+   * Optional Cloudflare Queue for asynchronous webhook delivery with retries
+   * and a dead-letter queue. When absent, deliveries run inline via waitUntil.
+   */
+  WEBHOOK_QUEUE?: Queue<WebhookQueueMessage>;
 
   /**
    * Comma-separated list of allowed origins for CORS.

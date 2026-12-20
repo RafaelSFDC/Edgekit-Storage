@@ -36,6 +36,24 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Optional: asynchronous webhook delivery with retries and a dead-letter queue.
+  // Without this binding, deliveries run inline via waitUntil.
+  // Create the queues first:
+  //   pnpm wrangler queues create edgekit-webhooks
+  //   pnpm wrangler queues create edgekit-webhooks-dlq
+  // Then uncomment:
+  // "queues": {
+  //   "producers": [{ "binding": "WEBHOOK_QUEUE", "queue": "edgekit-webhooks" }],
+  //   "consumers": [
+  //     {
+  //       "queue": "edgekit-webhooks",
+  //       "max_batch_size": 10,
+  //       "max_batch_timeout": 5,
+  //       "max_retries": 5,
+  //       "dead_letter_queue": "edgekit-webhooks-dlq"
+  //     }
+  //   ]
+  // },
   "triggers": {
     "crons": [
       "0 3 * * *"
