@@ -1,9 +1,12 @@
 import { Hono } from 'hono';
-import { setCookie, deleteCookie } from 'hono/cookie';
+import { setCookie, deleteCookie, getCookie } from 'hono/cookie';
 import type { AppContext } from '../env';
-import { apiKeyAuth, AUTH_COOKIE_NAME } from '../middleware/auth';
+import { apiKeyAuth, passesCsrfCheck, AUTH_COOKIE_NAME } from '../middleware/auth';
 import { apiError, apiSuccess } from '../utils/response';
-import { timingSafeEqualStr, generateSessionToken } from '../utils/keys';
+import { timingSafeEqualStr } from '../utils/keys';
+import { createSession, revokeSession, SESSION_MAX_AGE_SECONDS } from '../services/sessions';
+import { checkLoginRateLimit, getClientIp } from '../services/rate-limit';
+import { authKeysRouter } from './auth-keys';
 
 export const authRouter = new Hono<AppContext>();
 
@@ -32,11 +35,20 @@ function getCookieOptions(c: any) {
   };
 }
 
+// Scoped API key management lives under /api/auth/keys (admin scope).
+authRouter.route('/keys', authKeysRouter);
+
 /**
  * POST /api/auth/login
- * Validates the provided API key and sets a secure HMAC-SHA256 signed session cookie.
+ * Validates the provided API key and creates a revocable server-side session.
  */
 authRouter.post('/login', async (c) => {
+  const rate = await checkLoginRateLimit(c);
+  if (!rate.allowed) {
+    c.header('Retry-After', String(rate.retryAfterSeconds));
+    return apiError(c, 'Too many login attempts. Try again later.', 429);
+  }
+
   let body: { apiKey?: string };
   try {
     body = await c.req.json();
@@ -62,14 +74,17 @@ authRouter.post('/login', async (c) => {
     return apiError(c, 'Invalid API Key', 401);
   }
 
-  // Issue cryptographically signed session token (<timestamp>.<hmacSignature>)
-  const sessionToken = await generateSessionToken(configuredKey);
+  const sessionToken = await createSession(c.env.DB, configuredKey, {
+    userAgent: c.req.header('user-agent'),
+    ip: getClientIp(c),
+    maxAgeSeconds: SESSION_MAX_AGE_SECONDS,
+  });
   const cookieOpts = getCookieOptions(c);
 
   setCookie(c, AUTH_COOKIE_NAME, sessionToken, {
     ...cookieOpts,
     httpOnly: true,
-    maxAge: 60 * 60 * 24 * 7,
+    maxAge: SESSION_MAX_AGE_SECONDS,
   });
 
   return apiSuccess(c, {
@@ -80,9 +95,20 @@ authRouter.post('/login', async (c) => {
 
 /**
  * POST /api/auth/logout
- * Clears the HttpOnly session cookie.
+ * Revokes the server-side session (if D1 is configured) and clears the cookie.
  */
-authRouter.post('/logout', (c) => {
+authRouter.post('/logout', async (c) => {
+  const sessionToken = getCookie(c, AUTH_COOKIE_NAME);
+
+  // Logout is a cookie-authenticated mutation: require the CSRF marker too.
+  if (sessionToken && !passesCsrfCheck(c)) {
+    return apiError(c, 'CSRF validation failed: missing X-Edgekit-Request header or same-origin request', 403);
+  }
+
+  if (sessionToken) {
+    await revokeSession(c.env.DB, sessionToken);
+  }
+
   const cookieOpts = getCookieOptions(c);
   deleteCookie(c, AUTH_COOKIE_NAME, cookieOpts);
 

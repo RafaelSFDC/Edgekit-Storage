@@ -464,6 +464,163 @@ describe('Backend hardening (Phase 0)', () => {
     });
   });
 
+  describe('sessions, CSRF and scoped keys', () => {
+    function sessionCookieFrom(res: Response): string {
+      return (res.headers.get('set-cookie') || '').split(';')[0];
+    }
+
+    async function login(env: ReturnType<typeof createMockEnv>): Promise<string> {
+      const res = await app.fetch(
+        new Request('http://localhost/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ apiKey: API_KEY }),
+        }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(res.status).toBe(200);
+      return sessionCookieFrom(res);
+    }
+
+    it('creates a server-side session that can be revoked by logout', async () => {
+      const env = createMockEnv();
+      const cookie = await login(env);
+
+      const meBefore = await app.fetch(
+        new Request('http://localhost/api/auth/me', { headers: { Cookie: cookie } }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(meBefore.status).toBe(200);
+
+      const logout = await app.fetch(
+        new Request('http://localhost/api/auth/logout', {
+          method: 'POST',
+          headers: { Cookie: cookie, 'X-Edgekit-Request': '1' },
+        }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(logout.status).toBe(200);
+
+      const meAfter = await app.fetch(
+        new Request('http://localhost/api/auth/me', { headers: { Cookie: cookie } }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(meAfter.status).toBe(401);
+    });
+
+    it('requires the CSRF header for cookie-authenticated mutations', async () => {
+      const env = createMockEnv();
+      const cookie = await login(env);
+      const body = JSON.stringify({ keys: ['some-key'] });
+
+      const withoutHeader = await app.fetch(
+        new Request('http://localhost/api/files/batch-delete', {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body,
+        }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(withoutHeader.status).toBe(403);
+
+      const withHeader = await app.fetch(
+        new Request('http://localhost/api/files/batch-delete', {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-Edgekit-Request': '1' },
+          body,
+        }),
+        env,
+        createMockExecutionContext()
+      );
+      expect(withHeader.status).toBe(200);
+    });
+
+    it('enforces API key scopes and revocation', async () => {
+      const env = createMockEnv();
+      const ctx = createMockExecutionContext();
+
+      const create = await app.fetch(
+        new Request('http://localhost/api/auth/keys', {
+          method: 'POST',
+          headers: apiHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ name: 'reader', scopes: ['read'] }),
+        }),
+        env,
+        ctx
+      );
+      expect(create.status).toBe(201);
+      const created: any = await create.json();
+      const readKey = created.data.key as string;
+
+      const list = await app.fetch(
+        new Request('http://localhost/api/files', { headers: { 'X-API-Key': readKey } }),
+        env,
+        ctx
+      );
+      expect(list.status).toBe(200);
+
+      const write = await app.fetch(
+        new Request('http://localhost/api/files/x.txt', {
+          method: 'DELETE',
+          headers: { 'X-API-Key': readKey },
+        }),
+        env,
+        ctx
+      );
+      expect(write.status).toBe(403);
+
+      const admin = await app.fetch(
+        new Request('http://localhost/api/webhooks', { headers: { 'X-API-Key': readKey } }),
+        env,
+        ctx
+      );
+      expect(admin.status).toBe(403);
+
+      const revoke = await app.fetch(
+        new Request(`http://localhost/api/auth/keys/${created.data.id}`, {
+          method: 'DELETE',
+          headers: apiHeaders(),
+        }),
+        env,
+        ctx
+      );
+      expect(revoke.status).toBe(200);
+
+      const afterRevoke = await app.fetch(
+        new Request('http://localhost/api/files', { headers: { 'X-API-Key': readKey } }),
+        env,
+        ctx
+      );
+      expect(afterRevoke.status).toBe(401);
+    });
+
+    it('throttles repeated failed logins', async () => {
+      const env = createMockEnv();
+      const ctx = createMockExecutionContext();
+
+      const attempt = () =>
+        app.fetch(
+          new Request('http://localhost/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ apiKey: 'wrong-key' }),
+          }),
+          env,
+          ctx
+        );
+
+      for (let i = 0; i < 10; i++) {
+        expect((await attempt()).status).toBe(401);
+      }
+      expect((await attempt()).status).toBe(429);
+    });
+  });
+
   describe('webhook input validation', () => {
     it('rejects the string "false" for isActive', async () => {
       const env = createMockEnv();

@@ -218,9 +218,13 @@ export function createMockD1Database() {
   const deliveries = new Map<string, any>();
   const objects = new Map<string, any>();
   const metadataState = new Map<string, any>();
+  const sessions = new Map<string, any>();
+  const apiKeys = new Map<string, any>();
+  const attempts = new Map<string, any>();
 
   function createStatement(sql: string, boundParams: any[] = []) {
     return {
+      _sql: sql,
       bind(...params: any[]) {
         return createStatement(sql, params);
       },
@@ -234,6 +238,16 @@ export function createMockD1Database() {
         }
         if (s.includes('SELECT * FROM WEBHOOKS WHERE IS_ACTIVE = 1')) {
           const results = Array.from(webhooks.values()).filter((w) => w.is_active === 1);
+          return { results: results as T[], success: true };
+        }
+        if (s.includes('FROM AUTH_ATTEMPTS WHERE ID = ?')) {
+          const row = attempts.get(boundParams[0]);
+          return { results: (row ? [row] : []) as T[], success: true };
+        }
+        if (s.includes('FROM API_KEYS ORDER BY CREATED_AT DESC')) {
+          const results = Array.from(apiKeys.values()).sort((a, b) =>
+            b.created_at.localeCompare(a.created_at)
+          );
           return { results: results as T[], success: true };
         }
         if (s.includes('FROM WEBHOOK_DELIVERIES') && s.includes('GROUP BY WEBHOOK_ID')) {
@@ -286,6 +300,19 @@ export function createMockD1Database() {
         }
         if (s.includes('FROM METADATA_STATE WHERE KEY = ?')) {
           return (metadataState.get(boundParams[0]) ?? null) as T;
+        }
+        if (s.includes('FROM SESSIONS WHERE ID = ?')) {
+          return (sessions.get(boundParams[0]) ?? null) as T;
+        }
+        if (s.includes('SELECT * FROM API_KEYS WHERE ID = ?')) {
+          return (apiKeys.get(boundParams[0]) ?? null) as T;
+        }
+        if (s.includes('SELECT ID, REVOKED_AT FROM API_KEYS WHERE ID = ?')) {
+          const apiKey = apiKeys.get(boundParams[0]);
+          return apiKey ? ({ id: apiKey.id, revoked_at: apiKey.revoked_at } as T) : null;
+        }
+        if (s.includes('FROM AUTH_ATTEMPTS WHERE ID = ?')) {
+          return (attempts.get(boundParams[0]) ?? null) as T;
         }
         if (s.includes('FROM OBJECTS') && s.includes('COUNT(*)')) {
           const values = Array.from(objects.values());
@@ -368,6 +395,51 @@ export function createMockD1Database() {
         }
         if (s.startsWith('DELETE FROM WEBHOOKS WHERE ID = ?')) {
           webhooks.delete(boundParams[0]);
+          return { success: true };
+        }
+        if (s.startsWith('INSERT INTO SESSIONS')) {
+          const [id, token_hash, created_at, expires_at, user_agent, ip] = boundParams;
+          sessions.set(id, { id, token_hash, created_at, expires_at, user_agent, ip, revoked_at: null });
+          return { success: true };
+        }
+        if (s.startsWith('UPDATE SESSIONS SET REVOKED_AT')) {
+          const [revoked_at, id] = boundParams;
+          const existing = sessions.get(id);
+          if (existing && !existing.revoked_at) sessions.set(id, { ...existing, revoked_at });
+          return { success: true };
+        }
+        if (s.startsWith('INSERT INTO API_KEYS')) {
+          const [id, name, prefix, key_hash, scopes, created_at] = boundParams;
+          apiKeys.set(id, { id, name, prefix, key_hash, scopes, created_at, last_used_at: null, revoked_at: null });
+          return { success: true };
+        }
+        if (s.startsWith('UPDATE API_KEYS SET REVOKED_AT')) {
+          const [revoked_at, id] = boundParams;
+          const existing = apiKeys.get(id);
+          if (existing) apiKeys.set(id, { ...existing, revoked_at });
+          return { success: true };
+        }
+        if (s.startsWith('INSERT INTO AUTH_ATTEMPTS')) {
+          const [id, window_start] = boundParams;
+          const existing = attempts.get(id);
+          attempts.set(id, {
+            id,
+            count: existing ? Number(existing.count) + 1 : 1,
+            window_start,
+          });
+          return { success: true };
+        }
+        if (s.startsWith('UPDATE API_KEYS SET LAST_USED_AT')) {
+          const [last_used_at, id] = boundParams;
+          const existing = apiKeys.get(id);
+          if (existing) apiKeys.set(id, { ...existing, last_used_at });
+          return { success: true };
+        }
+        if (s.startsWith('DELETE FROM AUTH_ATTEMPTS')) {
+          const cutoff = boundParams[0];
+          for (const [k, v] of Array.from(attempts.entries())) {
+            if (v.window_start < cutoff) attempts.delete(k);
+          }
           return { success: true };
         }
         if (s.startsWith('INSERT INTO METADATA_STATE')) {
@@ -462,13 +534,17 @@ export function createMockD1Database() {
     _deliveries: deliveries,
     _objects: objects,
     _metadataState: metadataState,
+    _sessions: sessions,
+    _apiKeys: apiKeys,
+    _attempts: attempts,
     prepare(sql: string) {
       return createStatement(sql);
     },
     async batch(statements: any[]) {
       const results = [];
       for (const stmt of statements) {
-        results.push(await stmt.run());
+        const s = String(stmt._sql || '').trim().toUpperCase();
+        results.push(s.startsWith('SELECT') ? await stmt.all() : await stmt.run());
       }
       return results;
     },

@@ -517,7 +517,9 @@ export function dispatchWebhookEvent<T extends Record<string, any>>(
   })();
 
   // Use waitUntil so the client download/upload response is completely unblocked
-  if (c.executionCtx?.waitUntil) {
+  try {
     c.executionCtx.waitUntil(dispatchPromise);
+  } catch {
+    void dispatchPromise.catch(() => {});
   }
 }

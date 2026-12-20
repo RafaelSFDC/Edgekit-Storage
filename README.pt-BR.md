@@ -475,6 +475,18 @@ Reconcilia o espelho de metadados no D1 com o bucket R2 (o R2 continua sendo a f
 
 ---
 
+### 14. API Keys com Escopo & CSRF
+Além da `API_KEY` mestre, você pode emitir chaves com escopo (armazenadas com hash no D1):
+
+- `GET /api/auth/keys` — lista as chaves (sem segredos)
+- `POST /api/auth/keys` com `{ "name": "ci", "scopes": ["read"] }` — retorna a chave completa **uma única vez** (`ek_...`)
+- `DELETE /api/auth/keys/:id` — revoga a chave
+
+Escopos: `read` (GET/HEAD), `write` (upload/delete), `admin` (webhooks, gestão de chaves, sync de metadados). Envie via `X-API-Key`.
+Ao autenticar com o cookie de sessão HttpOnly, toda requisição mutante (incluindo logout) deve enviar `X-Edgekit-Request: 1`.
+
+---
+
 ## 📦 Snippets Prontos por Linguagem (Copy-Paste)
 
 Em vez de forçar a instalação de pacotes externos pesados, você pode copiar os snippets nativos prontos diretamente para o seu projeto:

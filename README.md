@@ -479,6 +479,18 @@ Reconciles the D1 object-metadata mirror with the R2 bucket (R2 remains the sour
 
 ---
 
+### 14. Scoped API Keys & CSRF
+Besides the master `API_KEY`, you can issue scoped keys (stored hashed in D1):
+
+- `GET /api/auth/keys` — list keys (no secrets)
+- `POST /api/auth/keys` with `{ "name": "ci", "scopes": ["read"] }` — returns the full key **once** (`ek_...`)
+- `DELETE /api/auth/keys/:id` — revokes a key
+
+Scopes: `read` (GET/HEAD), `write` (upload/delete), `admin` (webhooks, key management, metadata sync). Send a key with `X-API-Key`.
+When authenticating with the HttpOnly session cookie, every mutating request (including logout) must send `X-Edgekit-Request: 1`.
+
+---
+
 ## 📦 Ready-to-Use Snippets by Language (Copy-Paste)
 
 Instead of requiring heavy third-party packages, copy native snippets directly into your projects:

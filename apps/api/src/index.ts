@@ -10,6 +10,7 @@ import { statsRouter } from './routes/stats';
 import { metadataRouter } from './routes/metadata';
 import { apiError } from './utils/response';
 import { pruneOldWebhookDeliveries } from './services/webhook-dispatcher';
+import { pruneExpiredAuthData } from './services/sessions';
 
 const app = new Hono<AppContext>();
 
@@ -52,7 +53,7 @@ app.use(
     },
     credentials: true,
     allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'HEAD'],
-    allowHeaders: ['Content-Type', 'Authorization', 'X-API-Key', 'Content-Length', 'Range', 'Cache-Control', 'X-Requested-With'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-API-Key', 'X-Edgekit-Request', 'Content-Length', 'Range', 'Cache-Control', 'X-Requested-With'],
     exposeHeaders: ['Content-Length', 'Content-Type', 'ETag', 'Content-Range', 'Accept-Ranges'],
     maxAge: 86400,
   })
@@ -127,8 +128,9 @@ const scheduledHandler = async (event: any, env: any) => {
   if (env?.DB) {
     try {
       await pruneOldWebhookDeliveries(env.DB, 30);
+      await pruneExpiredAuthData(env.DB);
     } catch (err) {
-      console.error('[Cron Error] Failed to prune old webhook deliveries:', err);
+      console.error('[Cron Error] Failed to prune old data:', err);
     }
   }
 };

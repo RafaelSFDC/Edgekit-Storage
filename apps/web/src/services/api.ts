@@ -66,8 +66,18 @@ const API_BASE = (
     : ''
 ).replace(/\/+$/, '');
 
+/**
+ * Wrapper that adds the CSRF marker header to every API call.
+ * Cookie-authenticated mutations are rejected by the API without it.
+ */
+function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set('X-Edgekit-Request', '1');
+  return fetch(input, { ...init, headers });
+}
+
 export async function fetchAuthMe(): Promise<{ authenticated: boolean }> {
-  const res = await fetch(`${API_BASE}/api/auth/me`, {
+  const res = await apiFetch(`${API_BASE}/api/auth/me`, {
     credentials: 'include',
   });
 
@@ -89,7 +99,7 @@ export async function fetchAuthMe(): Promise<{ authenticated: boolean }> {
 }
 
 export async function loginAuth(apiKey: string): Promise<{ authenticated: boolean }> {
-  const res = await fetch(`${API_BASE}/api/auth/login`, {
+  const res = await apiFetch(`${API_BASE}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
@@ -100,7 +110,7 @@ export async function loginAuth(apiKey: string): Promise<{ authenticated: boolea
 }
 
 export async function logoutAuth(): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/auth/logout`, {
+  const res = await apiFetch(`${API_BASE}/api/auth/logout`, {
     method: 'POST',
     credentials: 'include',
   });
@@ -119,7 +129,7 @@ export async function fetchFiles(params?: {
   if (params?.cursor) query.set('cursor', params.cursor);
   if (params?.prefix) query.set('prefix', params.prefix);
 
-  const res = await fetch(`${API_BASE}/api/files?${query.toString()}`, {
+  const res = await apiFetch(`${API_BASE}/api/files?${query.toString()}`, {
     credentials: 'include',
   });
 
@@ -128,7 +138,7 @@ export async function fetchFiles(params?: {
 }
 
 export async function fetchStats(): Promise<StorageStats> {
-  const res = await fetch(`${API_BASE}/api/stats`, {
+  const res = await apiFetch(`${API_BASE}/api/stats`, {
     credentials: 'include',
   });
 
@@ -159,7 +169,7 @@ export async function createPresignedUpload(params: {
   expiresInSeconds?: number;
   signal?: AbortSignal;
 }): Promise<PresignedUploadResponse> {
-  const res = await fetch(`${API_BASE}/api/upload/presigned`, {
+  const res = await apiFetch(`${API_BASE}/api/upload/presigned`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
@@ -209,7 +219,7 @@ export async function uploadFilePresigned(options: {
   }
 
   // 2. Direct streaming PUT
-  const putRes = await fetch(handshake.uploadUrl, {
+  const putRes = await apiFetch(handshake.uploadUrl, {
     method: 'PUT',
     headers: {
       'Content-Type': file.type || 'application/octet-stream',
@@ -223,7 +233,7 @@ export async function uploadFilePresigned(options: {
 }
 
 export async function uploadFile(formData: FormData, signal?: AbortSignal): Promise<StorageObject> {
-  const res = await fetch(`${API_BASE}/api/upload`, {
+  const res = await apiFetch(`${API_BASE}/api/upload`, {
     method: 'POST',
     credentials: 'include',
     signal,
@@ -235,7 +245,7 @@ export async function uploadFile(formData: FormData, signal?: AbortSignal): Prom
 }
 
 export async function deleteFile(key: string): Promise<{ key: string }> {
-  const res = await fetch(`${API_BASE}/api/files/${encodeURIComponent(key)}`, {
+  const res = await apiFetch(`${API_BASE}/api/files/${encodeURIComponent(key)}`, {
     method: 'DELETE',
     credentials: 'include',
   });
@@ -245,7 +255,7 @@ export async function deleteFile(key: string): Promise<{ key: string }> {
 }
 
 export async function batchDeleteFiles(keys: string[]): Promise<{ count: number; keys: string[] }> {
-  const res = await fetch(`${API_BASE}/api/files/batch-delete`, {
+  const res = await apiFetch(`${API_BASE}/api/files/batch-delete`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
@@ -263,7 +273,7 @@ export async function generateSignedUrl(
   key: string,
   expiresInSeconds: number = 3600
 ): Promise<SignedUrlResponse['data']> {
-  const res = await fetch(`${API_BASE}/api/signed-url`, {
+  const res = await apiFetch(`${API_BASE}/api/signed-url`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
@@ -275,7 +285,7 @@ export async function generateSignedUrl(
 }
 
 export async function fetchHealth(): Promise<{ status: string; service: string }> {
-  const res = await fetch(`${API_BASE}/health`);
+  const res = await apiFetch(`${API_BASE}/health`);
   const json = await parseResponse<{ data: { status: string; service: string } }>(
     res,
     'Falha no status de saúde do cluster.'
@@ -288,7 +298,7 @@ export async function fetchHealth(): Promise<{ status: string; service: string }
 // ==========================================
 
 export async function fetchWebhooks(): Promise<Webhook[]> {
-  const res = await fetch(`${API_BASE}/api/webhooks`, {
+  const res = await apiFetch(`${API_BASE}/api/webhooks`, {
     credentials: 'include',
   });
   const json = await parseResponse<{ success: boolean; data: { webhooks: Webhook[] } }>(
@@ -299,7 +309,7 @@ export async function fetchWebhooks(): Promise<Webhook[]> {
 }
 
 export async function createWebhook(payload: CreateWebhookPayload): Promise<Webhook> {
-  const res = await fetch(`${API_BASE}/api/webhooks`, {
+  const res = await apiFetch(`${API_BASE}/api/webhooks`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
@@ -313,7 +323,7 @@ export async function createWebhook(payload: CreateWebhookPayload): Promise<Webh
 }
 
 export async function updateWebhook(id: string, payload: UpdateWebhookPayload): Promise<Webhook> {
-  const res = await fetch(`${API_BASE}/api/webhooks/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`${API_BASE}/api/webhooks/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
@@ -327,7 +337,7 @@ export async function updateWebhook(id: string, payload: UpdateWebhookPayload): 
 }
 
 export async function deleteWebhook(id: string): Promise<{ id: string }> {
-  const res = await fetch(`${API_BASE}/api/webhooks/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`${API_BASE}/api/webhooks/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     credentials: 'include',
   });
@@ -336,7 +346,7 @@ export async function deleteWebhook(id: string): Promise<{ id: string }> {
 }
 
 export async function testWebhook(id: string): Promise<{ message: string; delivery: WebhookDelivery }> {
-  const res = await fetch(`${API_BASE}/api/webhooks/${encodeURIComponent(id)}/test`, {
+  const res = await apiFetch(`${API_BASE}/api/webhooks/${encodeURIComponent(id)}/test`, {
     method: 'POST',
     credentials: 'include',
   });
@@ -351,7 +361,7 @@ export async function fetchWebhookDeliveries(
   webhookId: string,
   limit: number = 50
 ): Promise<WebhookDelivery[]> {
-  const res = await fetch(`${API_BASE}/api/webhooks/${encodeURIComponent(webhookId)}/deliveries?limit=${limit}`, {
+  const res = await apiFetch(`${API_BASE}/api/webhooks/${encodeURIComponent(webhookId)}/deliveries?limit=${limit}`, {
     credentials: 'include',
   });
   const json = await parseResponse<{ success: boolean; data: { deliveries: WebhookDelivery[] } }>(
@@ -365,7 +375,7 @@ export async function retryWebhookDelivery(
   webhookId: string,
   deliveryId: string
 ): Promise<{ message: string; delivery: WebhookDelivery }> {
-  const res = await fetch(
+  const res = await apiFetch(
     `${API_BASE}/api/webhooks/${encodeURIComponent(webhookId)}/deliveries/${encodeURIComponent(deliveryId)}/retry`,
     {
       method: 'POST',
