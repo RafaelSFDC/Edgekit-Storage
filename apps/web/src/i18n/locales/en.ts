@@ -84,7 +84,7 @@ export const en: Translations = {
   console: {
     title: 'File Console',
     subtitle: 'Browse, preview, download, or generate signed temporary URLs securely.',
-    searchPlaceholder: 'Filter by file name or folder...',
+    searchPlaceholder: 'Search by key prefix (e.g. images/)...',
     uploadButton: 'Upload File',
     batchDelete: 'Delete Selected',
     batchDeleteConfirm: (count: number) => `Are you sure you want to delete ${count} file(s)? This action cannot be undone.`,

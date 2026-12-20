@@ -10,12 +10,48 @@ import { statsRouter } from './routes/stats';
 import { metadataRouter } from './routes/metadata';
 import { multipartRouter } from './routes/multipart';
 import { apiError } from './utils/response';
+import { redactSecrets } from './utils/http';
 import { pruneOldWebhookDeliveries } from './services/webhook-dispatcher';
 import { pruneExpiredAuthData } from './services/sessions';
 import { pruneUploadIntents } from './db/upload-intents';
 import { processWebhookQueue } from './services/webhook-queue';
 
 const app = new Hono<AppContext>();
+
+// Structured request log with a stable request id (echoed to the client).
+app.use('*', async (c, next) => {
+  const requestId = c.req.header('cf-ray')?.split('-')[0] || crypto.randomUUID();
+  const startedAt = Date.now();
+  c.header('X-Request-Id', requestId);
+  c.set('requestId', requestId);
+
+  // Errors also reach app.onError, which logs them with this request id.
+  await next();
+
+  const durationMs = Date.now() - startedAt;
+  const path = c.req.path;
+  const shouldLog =
+    path === '/health' ||
+    path === '/api' ||
+    path.startsWith('/api/') ||
+    path === '/upload' ||
+    path.startsWith('/upload/') ||
+    path.startsWith('/f/') ||
+    path.startsWith('/private/');
+
+  if (shouldLog) {
+    console.log(
+      JSON.stringify({
+        level: 'info',
+        requestId,
+        method: c.req.method,
+        path,
+        status: c.res.status,
+        durationMs,
+      })
+    );
+  }
+});
 
 // Global CORS Middleware
 app.use(
@@ -57,7 +93,7 @@ app.use(
     credentials: true,
     allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'HEAD'],
     allowHeaders: ['Content-Type', 'Authorization', 'X-API-Key', 'X-Edgekit-Request', 'Content-Length', 'Range', 'Cache-Control', 'X-Requested-With'],
-    exposeHeaders: ['Content-Length', 'Content-Type', 'ETag', 'Content-Range', 'Accept-Ranges'],
+    exposeHeaders: ['Content-Length', 'Content-Type', 'ETag', 'Content-Range', 'Accept-Ranges', 'X-Request-Id'],
     maxAge: 86400,
   })
 );
@@ -119,13 +155,17 @@ app.notFound(async (c) => {
 
 // Global Error Handler
 app.onError((err, c) => {
-  console.error('[Unhandled Exception]:', err);
-  return apiError(
-    c,
-    'Internal server error',
-    500,
-    err instanceof Error ? err.message : String(err)
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(
+    JSON.stringify({
+      level: 'error',
+      requestId: c.get('requestId') || 'unknown',
+      message: redactSecrets(message),
+      stack: err instanceof Error && err.stack ? redactSecrets(err.stack) : undefined,
+    })
   );
+  // Never leak internal error details to the client.
+  return apiError(c, 'Internal server error', 500);
 });
 
 // Scheduled Cron Trigger Handler (Automated D1 Retention Pruning)

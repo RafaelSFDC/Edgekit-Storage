@@ -3,15 +3,18 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   Outlet,
   Navigate,
 } from '@tanstack/react-router';
 import { DashboardLayout } from './components/layout/DashboardLayout';
-import { LoginPage } from './pages/LoginPage';
-import { OverviewPage } from './pages/OverviewPage';
-import { ConsolePage } from './pages/ConsolePage';
-import { SnippetsPage } from './pages/SnippetsPage';
-import { WebhooksPage } from './pages/WebhooksPage';
+
+// Pages are code-split per route instead of being eagerly bundled.
+const LoginPage = lazyRouteComponent(() => import('./pages/LoginPage'), 'LoginPage');
+const OverviewPage = lazyRouteComponent(() => import('./pages/OverviewPage'), 'OverviewPage');
+const ConsolePage = lazyRouteComponent(() => import('./pages/ConsolePage'), 'ConsolePage');
+const SnippetsPage = lazyRouteComponent(() => import('./pages/SnippetsPage'), 'SnippetsPage');
+const WebhooksPage = lazyRouteComponent(() => import('./pages/WebhooksPage'), 'WebhooksPage');
 import { useAuth } from './context/auth-context';
 import { useI18n } from './i18n/context';
 import { EdgekitLogo } from './components/common/EdgekitLogo';
@@ -111,9 +114,20 @@ const routeTree = rootRoute.addChildren([
   ]),
 ]);
 
+const RoutePending: React.FC = () => {
+  const { t } = useI18n();
+  return (
+    <div className="flex min-h-svh w-full items-center justify-center bg-background">
+      <p className="text-xs text-muted-foreground animate-pulse">{t.common.loading}</p>
+    </div>
+  );
+};
+
 export const router = createRouter({
   routeTree,
   defaultPreload: 'intent',
+  defaultPendingComponent: RoutePending,
+  defaultPendingMs: 150,
 });
 
 // Tipagem global estrita para o TanStack Router

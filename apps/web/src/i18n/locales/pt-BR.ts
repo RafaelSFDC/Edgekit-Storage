@@ -84,7 +84,7 @@ export const ptBR: Translations = {
   console: {
     title: 'Console de Arquivos',
     subtitle: 'Navegue, visualize, faça download ou gere URLs assinadas com segurança.',
-    searchPlaceholder: 'Filtrar por nome do arquivo ou pasta...',
+    searchPlaceholder: 'Buscar por prefixo da chave (ex.: images/)...',
     uploadButton: 'Enviar Arquivo',
     batchDelete: 'Excluir Selecionados',
     batchDeleteConfirm: (count: number) => `Tem certeza de que deseja excluir ${count} arquivo(s)? Esta ação não pode ser desfeita.`,

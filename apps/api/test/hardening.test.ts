@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import app from '../src/index';
 import { createMockEnv, createMockExecutionContext } from './helpers/mock-env';
 import { generateSignedToken } from '../src/utils/keys';
@@ -699,6 +699,28 @@ describe('Backend hardening (Phase 0)', () => {
         expect((await attempt()).status).toBe(401);
       }
       expect((await attempt()).status).toBe(429);
+    });
+  });
+
+  describe('observability', () => {
+    it('echoes a request id and never logs query strings', async () => {
+      const env = createMockEnv();
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      try {
+        const res = await app.fetch(
+          new Request('http://localhost/health?token=supersecret'),
+          env,
+          createMockExecutionContext()
+        );
+        expect(res.headers.get('x-request-id')).toBeTruthy();
+
+        const logged = logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
+        expect(logged).not.toContain('supersecret');
+        expect(logged).not.toContain('token=');
+      } finally {
+        logSpy.mockRestore();
+      }
     });
   });
 

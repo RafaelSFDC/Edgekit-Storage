@@ -69,4 +69,7 @@ export interface Bindings {
 
 export type AppContext = {
   Bindings: Bindings;
+  Variables: {
+    requestId: string;
+  };
 };

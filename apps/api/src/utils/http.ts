@@ -3,6 +3,11 @@
  * Strips control characters, quotes and backslashes from the ASCII fallback
  * so a malicious filename cannot escape the quoted-string or inject parameters.
  */
+/** Scrubs credentials that could be embedded in URLs inside log messages. */
+export function redactSecrets(text: string): string {
+  return text.replace(/([?&](?:token|api_key|apiKey|key|secret|expires)=)[^&\s"']+/gi, '$1[redacted]');
+}
+
 export function buildContentDisposition(rawName: string, disposition: 'inline' | 'attachment' = 'attachment'): string {
   const cleaned = (rawName || 'download')
     .replace(/[\r\n"\\]/g, '_')

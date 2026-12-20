@@ -74,7 +74,7 @@ describe('Frontend FilesDataTable Component Suite', () => {
       </TestWrapper>
     );
 
-    const searchInput = screen.getByPlaceholderText(/filtrar por nome/i);
+    const searchInput = screen.getByPlaceholderText(/prefixo da chave/i);
     fireEvent.change(searchInput, { target: { value: 'vacation' } });
 
     expect(screen.getByText('vacation.jpg')).toBeInTheDocument();
